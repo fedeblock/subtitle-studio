@@ -76,6 +76,21 @@ def test_chunk_transcription_passes_language_and_offset_to_runtime(
     ]
 
 
+def test_ollama_model_must_be_discovered_before_transcription(gateway, monkeypatch, tmp_path):
+    source = tmp_path / "clip.mkv"
+    source.write_bytes(b"video")
+    monkeypatch.setattr(server, "resolve_source", lambda pid: source)
+    monkeypatch.setattr(server, "discover_asr_models", lambda: [{"name": "audio:latest", "size": 1}])
+    seen = []
+    monkeypatch.setattr(server.app.state.asr, "transcribe_chunk", lambda path, start, **kw: seen.append(kw) or {"srt": "", "end_of_audio": True})
+    headers = {"X-Worker-Token": server.TOKEN}
+    request = {"project_id": str(uuid.uuid4()), "segment_start": 0, "model": "ollama:audio:latest"}
+    assert gateway.post("/transcribe-chunk", json=request, headers=headers).status_code == 200
+    assert seen[0]["model"] == "ollama:audio:latest"
+    request["model"] = "ollama:remote:cloud"
+    assert gateway.post("/transcribe-chunk", json=request, headers=headers).status_code == 400
+
+
 def test_comparison_uses_same_source_track_and_time(gateway, monkeypatch, tmp_path):
     source = tmp_path / "clip.mkv"
     source.write_bytes(b"video")
@@ -99,6 +114,21 @@ def test_comparison_uses_same_source_track_and_time(gateway, monkeypatch, tmp_pa
     assert response.status_code == 200
     assert seen == [(source, 30, {"audio_index": None, "language": "Romanian"})]
     assert set(response.json()["results"]) == {"qwen", "whisper"}
+
+
+def test_comparison_accepts_only_discovered_ollama_models(gateway, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "resolve_source", lambda pid: tmp_path / "clip.wav")
+    monkeypatch.setattr(server, "discover_asr_models", lambda: [{"name": "voice:latest"}])
+    seen = []
+    monkeypatch.setattr(server.app.state.asr, "compare_chunk", lambda path, start, **kw: seen.append(kw) or {})
+    headers = {"X-Worker-Token": server.TOKEN}
+    payload = {"project_id": str(uuid.uuid4()), "segment_start": 30, "models": ["ollama:voice:latest", "whisper"]}
+    assert gateway.post("/compare-models", json=payload, headers=headers).status_code == 200
+    assert seen[0]["models"] == payload["models"]
+    payload["models"][0] = "ollama:unknown:latest"
+    assert gateway.post("/compare-models", json=payload, headers=headers).status_code == 400
+    payload["models"] = ["whisper", "whisper"]
+    assert gateway.post("/compare-models", json=payload, headers=headers).status_code == 400
 
 
 def test_symlink_source_cannot_escape_data(gateway, tmp_path):

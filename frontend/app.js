@@ -393,7 +393,7 @@ function renderWorkspace() {
     cueEditor.reconcile(cues);
   $('global-editor-bar').innerHTML = canTranslateCue ? `<div class="history-actions" role="group" aria-label="Historial de edición"><button id="undo-edit" title="Deshacer (⌘Z / Ctrl+Z)">↶ Deshacer</button><button id="redo-edit" title="Rehacer (⌘⇧Z / Ctrl+Shift+Z)">↷ Rehacer</button><button id="retry-save" hidden>Reintentar guardado</button></div>${ready ? editorToolbar(cues, p) : ''}<span id="save-status" role="status" aria-live="polite"></span>` : '';
   $('global-editor-bar').hidden = !canTranslateCue;
-  $("workspace-controls").innerHTML = `<div id="stage-panel">${stagePanel(p, cues)}</div><div id="task-progress"></div>${p.error ? `<div class="notice error">${esc(p.error)} ${p.state === "failed" && !viewingTrash && !p.error.startsWith('Mejora incompleta:') ? '<button id="retry">Reintentar pendientes</button>' : ""}</div>` : ""}${p.timing_warnings?.length ? `<div class="notice">Revisa el texto y los tiempos aproximados en ${p.timing_warnings.length} tramo(s): ${p.timing_warnings.slice(0, 6).map(t => time(t)).join(', ')}${p.timing_warnings.length > 6 ? '…' : ''}. El modelo no pudo alinearlos y podría haber interpretado sonidos como voz.</div>` : ''}${!ready && showReadOnly ? editorToolbar(cues, p, true) : ""}${ready ? globalSyncDialogMarkup() : ''}${p.batch?.status === 'review' && !viewingTrash ? '<button id="continue-batch" class="primary">Continuar lote</button>' : ''}${!ready && !viewingTrash && p.source_kind === "reference" && ["ready", "failed", "cancelled"].includes(p.state) && (p.state === "ready" || p.state === "cancelled" || cues.length) ? '<button id="retranscribe">Volver a transcribir</button>' : ''}`;
+  $("workspace-controls").innerHTML = `<div id="stage-panel">${stagePanel(p, cues)}</div><div id="task-progress"></div>${p.error ? `<div class="notice error">${esc(p.error)} ${p.state === "failed" && !viewingTrash && !p.error.startsWith('Mejora incompleta:') ? '<button id="retry">Reintentar pendientes</button>' : ""}</div>` : ""}${p.timing_warnings?.length ? `<div class="notice">Revisa el texto y los tiempos aproximados en ${p.timing_warnings.length} tramo(s): ${p.timing_warnings.slice(0, 6).map(t => time(t)).join(', ')}${p.timing_warnings.length > 6 ? '…' : ''}. Los tiempos pueden abarcar todo el tramo y el modelo podría haber interpretado sonidos como voz.</div>` : ''}${!ready && showReadOnly ? editorToolbar(cues, p, true) : ""}${ready ? globalSyncDialogMarkup() : ''}${p.batch?.status === 'review' && !viewingTrash ? '<button id="continue-batch" class="primary">Continuar lote</button>' : ''}${!ready && !viewingTrash && p.source_kind === "reference" && ["ready", "failed", "cancelled"].includes(p.state) && (p.state === "ready" || p.state === "cancelled" || cues.length) ? '<button id="retranscribe">Volver a transcribir</button>' : ''}`;
   if (!cues.length && !viewingTrash && typeof lastComparisonUndo !== 'undefined' && lastComparisonUndo?.pid === p.id) {
     $('workspace-controls').insertAdjacentHTML('beforeend', '<button id="undo-empty-delete" type="button">Deshacer última operación</button>');
     $('undo-empty-delete').onclick = () => undoLastComparison(p.id);
@@ -459,6 +459,8 @@ function renderWorkspace() {
   if ($("editor")) $("editor").scrollTop = oldScroll;
   if ($("start-project")) {
     $("start-project").onclick = () => startProject(p.id);
+    if ($('find-ollama-asr')) $('find-ollama-asr').onclick = () => loadOllamaAsrModels(p.id);
+    if (p.asr_model?.startsWith('ollama:')) void loadOllamaAsrModels(p.id);
     $("subtitle-source").onchange = () => {
       updateDraftAction();
       return loadSubtitlePreview(p.id);
@@ -1297,6 +1299,10 @@ async function startProject(pid) {
   const source = selectedSource();
   if (!source) {
     alert("Elige una fuente de subtítulos.");
+    return;
+  }
+  if (source === 'asr' && $('asr-model')?.querySelector('option:checked')?.dataset.unavailable === 'true') {
+    alert('El modelo de Ollama seleccionado no está disponible. Busca modelos o elige otro.');
     return;
   }
   busy = true;

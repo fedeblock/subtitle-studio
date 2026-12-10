@@ -1,3 +1,33 @@
+function asrModelPicker(project) {
+  const previous = project.asr_model || 'qwen';
+  const ollama = previous.startsWith('ollama:');
+  return `<label>Modelo <select id="asr-model"><option value="qwen" ${previous === 'qwen' ? 'selected' : ''}>Qwen3-ASR 1.7B · MLX</option><option value="whisper" ${previous === 'whisper' ? 'selected' : ''}>Whisper large-v3 · MLX</option>${ollama ? `<option value="${esc(previous)}" selected data-unavailable="true">${esc(previous.slice(7))} · comprobando Ollama</option>` : ''}</select></label> <button type="button" id="find-ollama-asr">Buscar modelos en Ollama</button><p class="source-note" id="asr-ollama-status">Qwen y Whisper se descargan al primer uso. Ollama utiliza modelos de audio locales ya instalados.</p>`;
+}
+async function loadOllamaAsrModels(pid) {
+  const select = $('asr-model'), status = $('asr-ollama-status');
+  if (!select || !status) return;
+  status.textContent = 'Buscando modelos de audio en Ollama…';
+  try {
+    const models = await api('/api/ollama/asr-models');
+    if ($('asr-model') !== select || !detail || detail.project.id !== pid) return;
+    const previous = select.value;
+    for (const option of [...select.querySelectorAll('option')]) if (option.value.startsWith('ollama:')) option.remove();
+    for (const model of models) {
+      const option = document.createElement('option');
+      option.value = `ollama:${model.name}`;
+      option.textContent = `${model.name} · Ollama`;
+      if (option.value === previous) option.selected = true;
+      select.appendChild(option);
+    }
+    if (previous.startsWith('ollama:') && !models.some(model => `ollama:${model.name}` === previous)) {
+      const option = document.createElement('option');
+      option.value = previous; option.textContent = `${previous.slice(7)} · no disponible`; option.dataset.unavailable = 'true'; option.selected = true; select.appendChild(option);
+    }
+    status.textContent = models.length ? 'Ollama: modelos locales con entrada de audio. Su compatibilidad y tiempos deben comprobarse.' : 'No hay modelos locales de audio en Ollama. Puedes instalar uno y volver a buscar.';
+  } catch (error) {
+    if ($('asr-model') === select) status.textContent = 'No se puede consultar Ollama. Ábrelo y vuelve a buscar.';
+  }
+}
 function groupSources(options, projectName = "") {
   const groups = [
     { title: "Pistas del vídeo", items: [] },
@@ -28,7 +58,7 @@ function selectedSource() {
 function sourceChoices(project) {
   if (project.prefer_asr) {
     const languages = [["", "Detección automática"], ["Romanian", "Rumano"], ["Spanish", "Español"], ["English", "Inglés"], ["Portuguese", "Portugués"], ["French", "Francés"], ["Italian", "Italiano"], ["German", "Alemán"], ["Dutch", "Neerlandés"], ["Japanese", "Japonés"], ["Chinese", "Chino"]];
-    return `<div class="source-picker"><h2>Nueva transcripción</h2><p class="source-note">La versión anterior queda guardada en la biblioteca. Puedes elegir otra pista de audio junto al vídeo.</p><div id="subtitle-source" role="radiogroup" aria-label="Fuente de subtítulos"><input type="radio" name="subtitle-source" value="asr" checked hidden><div id="asr-options"><label>Modelo <select id="asr-model"><option value="qwen" ${project.asr_model === 'whisper' ? '' : 'selected'}>Qwen3-ASR 1.7B</option><option value="whisper" ${project.asr_model === 'whisper' ? 'selected' : ''}>Whisper large-v3 · descarga aprox. 3,1 GB</option></select></label><p class="source-note">Los modelos se descargan al primer uso si faltan.</p><label>Idioma hablado <select id="asr-language">${languages.map(([value,label]) => `<option value="${value}" ${value === (project.asr_language || '') ? 'selected' : ''}>${label}</option>`).join('')}</select></label><p class="source-note">Para varios idiomas, usa detección automática. En rumano, revisa los tiempos.</p></div></div><div class="source-cta"><button id="start-project" class="primary">Transcribir</button></div><div id="subtitle-preview" class="subtitle-preview" hidden></div></div>`;
+    return `<div class="source-picker"><h2>Nueva transcripción</h2><p class="source-note">La versión anterior queda guardada en la biblioteca. Puedes elegir otra pista de audio junto al vídeo.</p><div id="subtitle-source" role="radiogroup" aria-label="Fuente de subtítulos"><input type="radio" name="subtitle-source" value="asr" checked hidden><div id="asr-options">${asrModelPicker(project)}<label>Idioma hablado <select id="asr-language">${languages.map(([value,label]) => `<option value="${value}" ${value === (project.asr_language || '') ? 'selected' : ''}>${label}</option>`).join('')}</select></label><p class="source-note">Para varios idiomas, usa detección automática. En rumano, revisa los tiempos.</p></div></div><div class="source-cta"><button id="start-project" class="primary">Transcribir</button></div><div id="subtitle-preview" class="subtitle-preview" hidden></div></div>`;
   }
   const {groups, hidden, otherEpisodes} = groupSources(project.subtitle_options || [], project.name);
   const items = groups.flatMap(group => group.items);
@@ -39,7 +69,7 @@ function sourceChoices(project) {
   const descriptions = groups.map(group => `<section class="source-group"><h3>${esc(group.title)}</h3>${group.items.map(item => radio(item.id, item.label + (item.recommended ? " · recomendada" : ""), item.id === recommended?.id)).join("")}</section>`).join("");
   const otherNote = otherEpisodes.length ? `<details class="source-note"><summary>${otherEpisodes.length} ${otherEpisodes.length === 1 ? "subtítulo de otro episodio oculto" : "subtítulos de otros episodios ocultos"}</summary>${otherEpisodes.map(item => `<div>${esc(item.label)}</div>`).join("")}</details>` : "";
   const hiddenNote = hidden ? `<p class="source-note">${hidden === 1 ? '1 pista de imagen oculta: necesita OCR.' : `${hidden} pistas de imagen ocultas: necesitan OCR.`}</p>` : noSources ? '<p class="source-note">No se encontraron subtítulos disponibles.</p>' : '';
-  return `<div class="source-picker"><h2>Subtítulos</h2><div class="source-cta"><button id="start-project" class="primary" ${noUsable ? '' : 'disabled'}>${noUsable ? 'Transcribir' : 'Abrir y revisar'}</button>${noUsable ? "" : '<span class="source-note">Elige una fuente; después podrás revisar o traducir.</span>'}</div><div id="subtitle-source" class="${noSources ? '' : 'source-list-scroll'}" role="radiogroup" aria-label="Fuente de subtítulos">${descriptions}${hiddenNote}${otherNote}<section class="source-group"><h3>${noUsable ? 'Generar subtítulos' : 'Si ninguna sirve'}</h3>${radio('asr','Transcribir el audio',noUsable)}<div id="asr-options" ${noUsable ? '' : 'hidden'}><label>Modelo <select id="asr-model"><option value="qwen">Qwen3-ASR 1.7B</option><option value="whisper">Whisper large-v3 · descarga aprox. 3,1 GB</option></select></label><p class="source-note">Los modelos se descargan al primer uso si faltan.</p><label>Idioma hablado <select id="asr-language"><option value="">Detección automática</option><option value="Romanian">Rumano</option><option value="Spanish">Español</option><option value="English">Inglés</option><option value="Portuguese">Portugués</option><option value="French">Francés</option><option value="Italian">Italiano</option><option value="German">Alemán</option><option value="Dutch">Neerlandés</option><option value="Japanese">Japonés</option><option value="Chinese">Chino</option></select></label><p class="source-note">Para varios idiomas, usa detección automática. En rumano, revisa los tiempos.</p></div></section></div>${(project.source_warnings || []).map(w => `<p class="source-note">${esc(w)}</p>`).join('')}<div id="subtitle-preview" class="subtitle-preview" hidden></div></div>`;
+  return `<div class="source-picker"><h2>Subtítulos</h2><div class="source-cta"><button id="start-project" class="primary" ${noUsable ? '' : 'disabled'}>${noUsable ? 'Transcribir' : 'Abrir y revisar'}</button>${noUsable ? "" : '<span class="source-note">Elige una fuente; después podrás revisar o traducir.</span>'}</div><div id="subtitle-source" class="${noSources ? '' : 'source-list-scroll'}" role="radiogroup" aria-label="Fuente de subtítulos">${descriptions}${hiddenNote}${otherNote}<section class="source-group"><h3>${noUsable ? 'Generar subtítulos' : 'Si ninguna sirve'}</h3>${radio('asr','Transcribir el audio',noUsable)}<div id="asr-options" ${noUsable ? '' : 'hidden'}>${asrModelPicker(project)}<label>Idioma hablado <select id="asr-language"><option value="">Detección automática</option><option value="Romanian">Rumano</option><option value="Spanish">Español</option><option value="English">Inglés</option><option value="Portuguese">Portugués</option><option value="French">Francés</option><option value="Italian">Italiano</option><option value="German">Alemán</option><option value="Dutch">Neerlandés</option><option value="Japanese">Japonés</option><option value="Chinese">Chino</option></select></label><p class="source-note">Para varios idiomas, usa detección automática. En rumano, revisa los tiempos.</p></div></section></div>${(project.source_warnings || []).map(w => `<p class="source-note">${esc(w)}</p>`).join('')}<div id="subtitle-preview" class="subtitle-preview" hidden></div></div>`;
 }
 function updateDraftAction() {
   const button = $("start-project");

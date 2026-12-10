@@ -1,5 +1,5 @@
 function modelControlsMarkup() {
-  return `<details id="models-controls" class="audio-details"><summary>Modelos de transcripción (ASR)</summary><div class="models-panel"><p class="tiny">STT usa la caché local compartida de Hugging Face; las rutas indicadas pertenecen al Mac. Los modelos de traducción y mejora se gestionan por separado en Ollama.</p><div id="models-list" class="tiny">Abre este panel para consultar la caché.</div><div id="models-status" class="tiny" role="status"></div><div class="compare-controls"><label>Idioma del fragmento <select id="compare-language"><option value="">Detección automática</option><option value="Romanian">Rumano</option><option value="Spanish">Español</option><option value="English">Inglés</option><option value="Portuguese">Portugués</option><option value="French">Francés</option><option value="Italian">Italiano</option><option value="German">Alemán</option><option value="Dutch">Neerlandés</option><option value="Japanese">Japonés</option><option value="Chinese">Chino</option></select></label> <button id="compare-models" type="button">Comparar 30 s desde el vídeo</button></div><p class="tiny">Se ejecutan Qwen y Whisper sobre el mismo fragmento. Si falta Whisper, se descargarán aproximadamente 3,1 GB; la primera comparación puede tardar. Los resultados no modifican el proyecto.</p><div id="compare-result"></div></div></details>`;
+  return `<details id="models-controls" class="audio-details"><summary>Modelos de transcripción (ASR)</summary><div class="models-panel"><p class="tiny">Qwen y Whisper con MLX usan la caché local compartida de Hugging Face. Los modelos de Ollama se gestionan en Ollama y pueden elegirse al transcribir.</p><div id="models-list" class="tiny">Abre este panel para consultar la caché.</div><div id="models-status" class="tiny" role="status"></div><div class="compare-controls"><label>Idioma del fragmento <select id="compare-language"><option value="">Detección automática</option><option value="Romanian">Rumano</option><option value="Spanish">Español</option><option value="English">Inglés</option><option value="Portuguese">Portugués</option><option value="French">Francés</option><option value="Italian">Italiano</option><option value="German">Alemán</option><option value="Dutch">Neerlandés</option><option value="Japanese">Japonés</option><option value="Chinese">Chino</option></select></label> <label>Modelo A <select id="asr-compare-a"><option value="qwen" selected>Qwen · MLX</option><option value="whisper">Whisper · MLX</option></select></label> <label>Modelo B <select id="asr-compare-b"><option value="qwen">Qwen · MLX</option><option value="whisper" selected>Whisper · MLX</option></select></label> <button id="compare-models" type="button">Comparar 30 s desde el vídeo</button></div><label><input id="asr-reference" type="checkbox"> Usar los subtítulos originales actuales como referencia</label><p class="tiny">Elige una referencia revisada y sincronizada, en el idioma del audio. Comparamos diferencias de palabras y coincidencia de intervalos de subtítulos; los segmentos que cruzan el límite pueden alterar el resultado. Ollama puede dar tiempos aproximados. No se modifica el proyecto.</p><div id="compare-result"></div></div></details>`;
 }
 function formatModelSize(bytes) {
   return bytes ? `${(bytes / (1024 ** 3)).toFixed(2)} GiB` : "Sin archivos en caché";
@@ -30,6 +30,27 @@ async function changeModelFiles(model, remove) {
   } catch (error) { if (status) status.textContent = error.message; }
   finally { busy = false; }
 }
+async function loadAsrComparisonModels() {
+  const selects = [$('asr-compare-a'), $('asr-compare-b')];
+  if (selects.some(select => !select)) return;
+  try {
+    const models = await api('/api/ollama/asr-models');
+    if ($('asr-compare-a') !== selects[0] || !Array.isArray(models)) return;
+    for (const select of selects) {
+      const current = select.value;
+      for (const option of [...select.querySelectorAll('option')]) if (option.value.startsWith('ollama:')) option.remove();
+      for (const model of models) {
+        const option = document.createElement('option');
+        option.value = `ollama:${model.name}`;
+        option.textContent = `${model.name} · Ollama`;
+        if (option.value === current) option.selected = true;
+        select.appendChild(option);
+      }
+    }
+  } catch (error) {
+    if ($('compare-result')) $('compare-result').textContent = 'No se pudieron consultar los modelos de Ollama. Puedes comparar los modelos MLX.';
+  }
+}
 async function compareModels(pid) {
   if (busy || !(await settleEdits())) return;
   const video = $("video"), button = $("compare-models"), result = $("compare-result");
@@ -38,12 +59,22 @@ async function compareModels(pid) {
   const audio = $("audio-track");
   const audioIndex = audio && audio.value !== '' ? Number(audio.value) : null;
   const language = $("compare-language")?.value || null;
+  const models = [$('asr-compare-a')?.value || 'qwen', $('asr-compare-b')?.value || 'whisper'];
+  if (models[0] === models[1]) { result.textContent = 'Elige dos modelos distintos.'; return; }
+  const use_reference = !!$('asr-reference')?.checked;
   busy = true; button.disabled = true;
-  result.textContent = 'Comparando… Si falta algún modelo se descargará antes de comenzar.';
+  result.innerHTML = '<p role="status"><span class="spinner" aria-hidden="true"></span> Comparando el mismo fragmento… La carga inicial puede tardar; los modelos MLX ausentes se descargarán.</p>';
   try {
-    const output = await api(`/api/projects/${pid}/compare-models`, {method:'POST', headers:{'Content-Type':'application/json','X-Studio-Local':'1'}, body:JSON.stringify({segment_start:start,audio_index:audioIndex,language})});
+    const output = await api(`/api/projects/${pid}/compare-models`, {method:'POST', headers:{'Content-Type':'application/json','X-Studio-Local':'1'}, body:JSON.stringify({segment_start:start,audio_index:audioIndex,language,models,use_reference})});
     if ($("compare-result") !== result) return;
-    result.innerHTML = `<p class="tiny">Fragmento desde ${time(start)} · los tiempos incluyen carga y descarga.</p><div class="comparison">${['qwen','whisper'].map(id => `<section><strong>${id === 'qwen' ? 'Qwen3-ASR' : 'Whisper large-v3'}</strong><span class="tiny"> · ${esc(output.results[id].elapsed_seconds)} s</span><pre>${esc(output.results[id].srt || 'No se detectó voz.')}</pre></section>`).join('')}</div>`;
+    const reference = output.reference?.length ? `<p class="tiny">Referencia elegida:</p><pre>${output.reference.map(cue => `${esc(time(cue.start))} → ${esc(time(cue.end))} ${esc(cue.original)}`).join('\n')}</pre>` : '';
+    result.innerHTML = `<p class="tiny">Fragmento desde ${time(start)} · tiempo de ejecución incluye carga.</p>${reference}<div class="comparison">${models.map(id => {
+      const item = output.results[id] || {error:'Sin resultado'};
+      const label = id === 'qwen' ? 'Qwen3-ASR · MLX' : id === 'whisper' ? 'Whisper large-v3 · MLX' : `${id.slice(7)} · Ollama`;
+      const metrics = item.metrics;
+      const scoring = metrics ? `<p class="tiny">Diferencias de palabras: ${metrics.word_error_rate === null ? 'no disponible' : `${Math.round(metrics.word_error_rate * 100)}%`} · Coincidencia de intervalos: ${metrics.speech_overlap_f1 === null ? 'no disponible' : `${Math.round(metrics.speech_overlap_f1 * 100)}%`}</p>` : '';
+      return `<section><strong>${esc(label)}</strong><span class="tiny"> · ${esc(item.elapsed_seconds ?? '—')} s</span>${item.estimated_timing ? '<p class="tiny">Tiempos aproximados; no se puede medir su precisión.</p>' : ''}${scoring}<pre>${esc(item.error ? `Error: ${item.error}` : item.srt || 'No se detectó voz.')}</pre></section>`;
+    }).join('')}</div>`;
     await refreshModels();
   } catch (error) { if ($("compare-result") === result) result.textContent = error.message; }
   finally { busy = false; if ($("compare-models") === button) button.disabled = false; }
@@ -51,6 +82,6 @@ async function compareModels(pid) {
 function bindModelControls(pid) {
   const panel = $("models-controls");
   if (!panel) return;
-  panel.addEventListener('toggle', () => { if (panel.open) refreshModels(); });
+  panel.addEventListener('toggle', () => { if (panel.open) { refreshModels(); loadAsrComparisonModels(); } });
   $("compare-models").onclick = () => compareModels(pid);
 }

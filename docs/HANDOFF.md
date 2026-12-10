@@ -2,6 +2,15 @@
 
 # Subtitle Studio — traspaso de desarrollo
 
+## Situación: 10 de diciembre de 2026
+
+- La transcripción admite modelos locales de Ollama que anuncian entrada de audio y generación de texto, además de Qwen y Whisper con MLX. La selección de modelo, pista e idioma se conserva en el proyecto y en la reanudación; el gateway rechaza modelos remotos y valida la lista de modelos disponibles. La API y la interfaz se actualizaron en Docker y el gateway nativo se reinició sin transcripciones activas.
+- En **Audio y modelos → Modelos de transcripción**, se pueden comparar dos modelos sobre los mismos 30 segundos y la misma pista. Opcionalmente, los subtítulos originales del proyecto sirven de referencia: WER de palabras y F1 de solapamiento temporal de sus intervalos. La referencia debe estar revisada, en el idioma del audio y sincronizada; las líneas que cruzan el límite afectan al WER. F1 no es precisión por palabra. No se asigna puntuación temporal a resultados con tiempos aproximados. La comparación no modifica el proyecto y conserva el resultado del otro modelo cuando uno falla.
+- Se probó `frozenlab/qwen3-asr:0.6b` con una frase sintética en rumano: reconoció la frase con una palabra imprecisa. Se corrigió la aparición del marcador `<asr_text>`. También se instaló `frozenlab/qwen3-asr:1.7b` y se verificó que ambas variantes aparecen en el selector. **Pendiente:** ejecutar una comparación real de las dos variantes y evaluar texto y tiempos en fragmentos revisados; no se ejecutó porque otro proyecto tenía un modelo grande de Ollama en uso.
+- Verificación antes del commit: 168 pruebas de Python y 117 de frontend aprobadas; Python notificó una advertencia de depreciación de AnyIO/Starlette. Se comprobó visualmente la selección de los modelos y la referencia; las métricas y el aislamiento de fallos tienen pruebas automatizadas.
+- Los tiempos proporcionados por Ollama son aproximados por tramo; no borrar el alineador ni los modelos MLX hasta comprobar una alternativa suficiente. La permanencia en memoria de Ollama depende de `OLLAMA_KEEP_ALIVE`; su API de transcripción no ofrece un ajuste por petición. Los modelos locales pueden descargarse o eliminarse independientemente, y la caché MLX de Hugging Face puede estar compartida con otras aplicaciones.
+- Los dos HTML autocontenidos y recursos de referencia del handoff de diseño siguen sin seguimiento y requieren revisión de procedencia y licencias antes de incluirlos. No se actualizaron ni publicaron npm o GitHub Pages.
+
 ## Situación: 23 de noviembre de 2026
 
 - La sincronización global permite proponer un desplazamiento y una conversión entre FPS conocidos. La propuesta ocupa el panel de subtítulos junto al vídeo, puede descartarse o aplicarse, y el ajuste aplicado puede deshacerse durante la sesión si los tiempos no han cambiado. Se rechazan tiempos negativos; no se eliminan entradas ni se sobrescriben archivos originales. Revisar en distintos momentos: un cambio de FPS no implica por sí solo un cambio de duración y los montajes con cortes intermedios pueden necesitar ajustes por tramos.

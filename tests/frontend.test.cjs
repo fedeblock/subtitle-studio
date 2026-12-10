@@ -439,6 +439,21 @@ test("ASR model selector sends the chosen model without starting downloads", asy
   assert.equal(JSON.parse(calls[0][1].body).asr_model,'whisper');
   assert.ok(calls.every(([url])=>!url.includes('/download')));
 });
+test("ASR discovers and selects installed Ollama audio models", async () => {
+  const c=domSetup();
+  evaluate(c,"detail={project:{id:'a',name:'test',state:'draft',audio_tracks:[],subtitle_options:[]},cues:[]};selected='a';renderWorkspace()");
+  c.api=async url=>url==='/api/ollama/asr-models'?[{name:'voice:latest',size:123}]:{};
+  await evaluate(c,"loadOllamaAsrModels('a')");
+  const option=c.document.querySelector('#asr-model option[value="ollama:voice:latest"]');
+  assert.ok(option);
+  assert.match(option.textContent,/Ollama/);
+  c.document.querySelectorAll('#asr-model option').forEach(item=>item.removeAttribute('selected'));
+  option.setAttribute('selected','');
+  const calls=[];
+  c.api=async (url,opts)=>{calls.push([url,opts]);return opts?.method==='POST'?{id:'a'}:{project:{id:'a',name:'test',state:'queued'},cues:[]};};
+  await evaluate(c,"startProject('a')");
+  assert.equal(JSON.parse(calls[0][1].body).asr_model,'ollama:voice:latest');
+});
 test("model comparison uses the current video position without editing cues", async () => {
   const c=editorSetup(), doc=c.document;
   doc.getElementById('video').currentTime=42.8;
@@ -450,6 +465,25 @@ test("model comparison uses the current video position without editing cues", as
   assert.match(doc.getElementById('compare-result').textContent,/Qwen text/);
   assert.match(doc.getElementById('compare-result').textContent,/Whisper text/);
   assert.equal(evaluate(c,"detail.cues[0].original"),'Hello');
+});
+test("ASR comparison selects Ollama models and displays reference metrics", async () => {
+  const c=editorSetup(), doc=c.document;
+  c.api=async url=>url==='/api/ollama/asr-models'?[{name:'a:latest'},{name:'b:latest'}]:[];
+  await evaluate(c,"loadAsrComparisonModels()");
+  for (const [id, name] of [['asr-compare-a','a:latest'],['asr-compare-b','b:latest']]) {
+    const select=doc.getElementById(id);
+    select.querySelectorAll('option').forEach(item=>item.removeAttribute('selected'));
+    select.querySelector(`option[value="ollama:${name}"]`).setAttribute('selected','');
+  }
+  doc.getElementById('asr-reference').checked=true;
+  const calls=[];
+  c.api=async (url, opts)=>{calls.push([url,opts]); return {results:{'ollama:a:latest':{srt:'Uno',elapsed_seconds:1,estimated_timing:true,metrics:{word_error_rate:0.1,speech_overlap_f1:null}},'ollama:b:latest':{srt:'Dos',elapsed_seconds:2,metrics:{word_error_rate:0.2,speech_overlap_f1:0.75}}}};};
+  await evaluate(c,"compareModels('a')");
+  assert.deepEqual(JSON.parse(calls[0][1].body).models,['ollama:a:latest','ollama:b:latest']);
+  assert.equal(JSON.parse(calls[0][1].body).use_reference,true);
+  assert.match(doc.getElementById('compare-result').textContent,/10%/);
+  assert.match(doc.getElementById('compare-result').textContent,/75%/);
+  assert.match(doc.getElementById('compare-result').textContent,/aproximados/);
 });
 test("deleting a model asks before touching the shared cache", async () => {
   const c=editorSetup(); const calls=[]; c.api=async (url,opts)=>{calls.push([url,opts]);return url==='/api/models'?[]:{freed_bytes:1};};
