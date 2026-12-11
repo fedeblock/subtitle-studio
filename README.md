@@ -29,6 +29,8 @@ cd mi-subtitle-studio
 
 El comando solo crea archivos en un directorio nuevo; no instala servicios ni descarga modelos. A continuación se requieren macOS con Apple Silicon y Docker, y se siguen los pasos de preparación de abajo. El funcionamiento, la reproducción y el procesamiento son locales.
 
+La versión publicada actualmente en npm puede ser anterior a este repositorio. Para probar las funciones de la versión preliminar, usa el código de GitHub y sigue los pasos desde el checkout.
+
 Requisitos: macOS Apple Silicon, Docker Desktop en ejecución, Python 3.12, FFmpeg y Ollama. `setup.sh` puede instalar Python/FFmpeg con Homebrew si faltan. Se necesita espacio para vídeos y pesos; la primera descarga requiere Internet.
 
 Desde este checkout:
@@ -38,6 +40,8 @@ bash scripts/setup.sh
 # Instala/abre Ollama desde https://ollama.com/download/mac si falta.
 # Descarga a disco el modelo configurado; esto no lo precarga en memoria:
 ollama pull qwen3:14b-q8_0
+# Modelo predeterminado para transcribir con Ollama:
+ollama pull frozenlab/qwen3-asr:1.7b
 
 # Instala una vez el gateway como servicio del usuario de macOS.
 # macOS lo activa bajo demanda y lo apaga tras 10 minutos sin actividad.
