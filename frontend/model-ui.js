@@ -1,5 +1,5 @@
 function modelControlsMarkup() {
-  return `<details id="models-controls" class="audio-details"><summary>Modelos de transcripción (ASR)</summary><div class="models-panel"><p class="tiny">Qwen y Whisper con MLX usan la caché local compartida de Hugging Face. Los modelos de Ollama se gestionan en Ollama y pueden elegirse al transcribir.</p><div id="models-list" class="tiny">Abre este panel para consultar la caché.</div><div id="models-status" class="tiny" role="status"></div><div class="compare-controls"><label>Idioma del fragmento <select id="compare-language"><option value="">Detección automática</option><option value="Romanian">Rumano</option><option value="Spanish">Español</option><option value="English">Inglés</option><option value="Portuguese">Portugués</option><option value="French">Francés</option><option value="Italian">Italiano</option><option value="German">Alemán</option><option value="Dutch">Neerlandés</option><option value="Japanese">Japonés</option><option value="Chinese">Chino</option></select></label> <label>Modelo A <select id="asr-compare-a"><option value="qwen" selected>Qwen · MLX</option><option value="whisper">Whisper · MLX</option></select></label> <label>Modelo B <select id="asr-compare-b"><option value="qwen">Qwen · MLX</option><option value="whisper" selected>Whisper · MLX</option></select></label> <button id="compare-models" type="button">Comparar 30 s desde el vídeo</button></div><label><input id="asr-reference" type="checkbox"> Usar los subtítulos originales actuales como referencia</label><p class="tiny">Elige una referencia revisada y sincronizada, en el idioma del audio. Comparamos diferencias de palabras y coincidencia de intervalos de subtítulos; los segmentos que cruzan el límite pueden alterar el resultado. Ollama puede dar tiempos aproximados. No se modifica el proyecto.</p><div id="compare-result"></div></div></details>`;
+  return `<details id="models-controls" class="audio-details"><summary>Modelos de transcripción (ASR)</summary><div class="models-panel"><p class="tiny">Qwen y Whisper con MLX usan la caché local compartida de Hugging Face. Los modelos de Ollama se gestionan en Ollama y pueden elegirse al transcribir.</p><div id="models-list" class="tiny">Abre este panel para consultar la caché.</div><div id="models-status" class="tiny" role="status"></div><div class="compare-controls"><label>Idioma del fragmento <select id="compare-language"><option value="">Detección automática</option><option value="Romanian">Rumano</option><option value="Spanish">Español</option><option value="English">Inglés</option><option value="Portuguese">Portugués</option><option value="French">Francés</option><option value="Italian">Italiano</option><option value="German">Alemán</option><option value="Dutch">Neerlandés</option><option value="Japanese">Japonés</option><option value="Chinese">Chino</option></select></label> <label>Modelo A <select id="asr-compare-a"><option value="ollama:frozenlab/qwen3-asr:1.7b" selected data-unavailable="true">Qwen3-ASR 1.7B · comprobando Ollama</option><option value="qwen">Qwen · MLX</option><option value="whisper">Whisper · MLX</option></select></label> <label>Modelo B <select id="asr-compare-b"><option value="ollama:frozenlab/qwen3-asr:0.6b" selected data-unavailable="true">Qwen3-ASR 0.6B · comprobando Ollama</option><option value="qwen">Qwen · MLX</option><option value="whisper">Whisper · MLX</option></select></label> <button id="compare-models" type="button">Comparar 30 s desde el vídeo</button></div><label><input id="asr-reference" type="checkbox"> Usar los subtítulos originales actuales como referencia</label><p class="tiny">Elige una referencia revisada y sincronizada, en el idioma del audio. Comparamos diferencias de palabras y coincidencia de intervalos de subtítulos; los segmentos que cruzan el límite pueden alterar el resultado. Ollama puede dar tiempos aproximados. No se modifica el proyecto.</p><div id="compare-result"></div></div></details>`;
 }
 function formatModelSize(bytes) {
   return bytes ? `${(bytes / (1024 ** 3)).toFixed(2)} GiB` : "Sin archivos en caché";
@@ -46,6 +46,14 @@ async function loadAsrComparisonModels() {
         if (option.value === current) option.selected = true;
         select.appendChild(option);
       }
+      if (current.startsWith('ollama:') && !models.some(model => `ollama:${model.name}` === current)) {
+        const option = document.createElement('option');
+        option.value = current;
+        option.textContent = `${current.slice(7)} · no disponible`;
+        option.dataset.unavailable = 'true';
+        option.selected = true;
+        select.appendChild(option);
+      }
     }
   } catch (error) {
     if ($('compare-result')) $('compare-result').textContent = 'No se pudieron consultar los modelos de Ollama. Puedes comparar los modelos MLX.';
@@ -59,7 +67,12 @@ async function compareModels(pid) {
   const audio = $("audio-track");
   const audioIndex = audio && audio.value !== '' ? Number(audio.value) : null;
   const language = $("compare-language")?.value || null;
-  const models = [$('asr-compare-a')?.value || 'qwen', $('asr-compare-b')?.value || 'whisper'];
+  const selectors = [$('asr-compare-a'), $('asr-compare-b')];
+  if (selectors.some(select => !select?.value || select.querySelector('option:checked')?.dataset.unavailable === 'true')) {
+    result.textContent = 'El modelo de Ollama seleccionado no está disponible. Instálalo o elige otro modelo.';
+    return;
+  }
+  const models = selectors.map(select => select.value);
   if (models[0] === models[1]) { result.textContent = 'Elige dos modelos distintos.'; return; }
   const use_reference = !!$('asr-reference')?.checked;
   busy = true; button.disabled = true;

@@ -420,6 +420,8 @@ test("a video with only image subtitles explains OCR and offers ASR", () => {
 });
 test("ASR language selection offers Romanian and sends it with the task", async () => {
   const c=editorSetup(); evaluate(c,"detail={project:{id:'a',name:'test',state:'draft',audio_tracks:[],subtitle_options:[]},cues:[]};renderWorkspace()");
+  c.document.querySelectorAll('#asr-model option').forEach(o=>o.removeAttribute('selected'));
+  c.document.querySelector('#asr-model option[value="qwen"]').setAttribute('selected','');
   const doc=c.document, input=doc.getElementById('asr-language');
   assert.ok(input.querySelector('option[value="Romanian"]'));
   input.querySelectorAll('option').forEach(option=>option.removeAttribute('selected'));
@@ -454,8 +456,58 @@ test("ASR discovers and selects installed Ollama audio models", async () => {
   await evaluate(c,"startProject('a')");
   assert.equal(JSON.parse(calls[0][1].body).asr_model,'ollama:voice:latest');
 });
+test("new transcription defaults to Ollama and does not fall back to MLX when unavailable", async () => {
+  const c=domSetup();
+  c.api=async url=>url==='/api/ollama/asr-models'?[]:{};
+  evaluate(c,"detail={project:{id:'a',name:'test',state:'draft',audio_tracks:[],subtitle_options:[]},cues:[]};selected='a';renderWorkspace()");
+  await evaluate(c,"loadOllamaAsrModels('a')");
+  const select=c.document.getElementById('asr-model');
+  assert.equal(select.value,'ollama:frozenlab/qwen3-asr:1.7b');
+  assert.equal(select.querySelector('option:checked').dataset.unavailable,'true');
+  const calls=[]; c.api=async (...args)=>{calls.push(args);return {};};
+  await evaluate(c,"startProject('a')");
+  assert.equal(calls.length,0);
+});
+test("ASR comparison defaults to installed Ollama models and never silently falls back to MLX", async () => {
+  const c=editorSetup(), doc=c.document;
+  assert.equal(doc.getElementById('asr-compare-a').value,'ollama:frozenlab/qwen3-asr:1.7b');
+  assert.equal(doc.getElementById('asr-compare-b').value,'ollama:frozenlab/qwen3-asr:0.6b');
+  c.api=async ()=>[];
+  await evaluate(c,"loadAsrComparisonModels()");
+  const calls=[]; c.api=async (...args)=>{calls.push(args);return {};};
+  await evaluate(c,"compareModels('a')");
+  assert.equal(calls.length,0);
+  assert.match(doc.getElementById('compare-result').textContent,/Ollama|disponible/i);
+});
+test("new batches use Ollama ASR and reject an unavailable model", async () => {
+  const c=domSetup();
+  evaluate(c,"projects=[{id:'a',name:'test',subtitle_options:[]}]");
+  const calls=[];
+  c.api=async (url, opts)=>{calls.push([url,opts]);return url==='/api/ollama/models'?[{name:'translator'}]:[];};
+  await evaluate(c,"openBatchRecipe(['a'])");
+  const select=c.document.getElementById('batch-asr');
+  assert.equal(select.value,'ollama:frozenlab/qwen3-asr:1.7b');
+  await c.document.getElementById('batch-add').onclick();
+  assert.ok(calls.every(([url, opts])=>!opts?.method || opts.method!=='POST'));
+  assert.match(c.document.getElementById('batch-status').textContent,/disponible/i);
+});
+test("new batches retain the default Ollama model after discovery", async () => {
+  const c=domSetup();
+  evaluate(c,"projects=[{id:'a',name:'test',subtitle_options:[]}]");
+  c.api=async url=>url==='/api/ollama/models'?[{name:'translator'}]:url==='/api/ollama/asr-models'?[{name:'frozenlab/qwen3-asr:1.7b'}]:[];
+  await evaluate(c,"openBatchRecipe(['a'])");
+  const select=c.document.getElementById('batch-asr');
+  assert.equal(select.value,'ollama:frozenlab/qwen3-asr:1.7b');
+  assert.notEqual(select.querySelector('option:checked').dataset.unavailable,'true');
+  assert.equal(select.querySelectorAll('option[value="ollama:frozenlab/qwen3-asr:1.7b"]').length,1);
+});
 test("model comparison uses the current video position without editing cues", async () => {
   const c=editorSetup(), doc=c.document;
+  for (const [id, value] of [['asr-compare-a','qwen'],['asr-compare-b','whisper']]) {
+    const select=doc.getElementById(id);
+    select.querySelectorAll('option').forEach(o=>o.removeAttribute('selected'));
+    select.querySelector(`option[value="${value}"]`).setAttribute('selected','');
+  }
   doc.getElementById('video').currentTime=42.8;
   const calls=[];
   c.api=async (url,opts)=>{ calls.push([url,opts]);return {results:{qwen:{srt:'Qwen text',elapsed_seconds:1},whisper:{srt:'Whisper text',elapsed_seconds:2}}}; };
@@ -956,6 +1008,8 @@ test("viewing an ASR source transcribes without starting translation", async () 
   );
   const source = c.document.getElementById("subtitle-source");
   source.querySelector('input[value="asr"]').checked=true;
+  c.document.querySelectorAll('#asr-model option').forEach(o=>o.removeAttribute('selected'));
+  c.document.querySelector('#asr-model option[value="qwen"]').setAttribute('selected','');
   const calls = [];
   c.api = async (url, opts) => {
     calls.push([url, opts]);

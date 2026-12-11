@@ -394,7 +394,7 @@ def test_retranscribe_creates_new_draft_without_touching_original(client):
     assert new_id != pid and new["project"]["state"] == "draft"
     assert new["project"]["prefer_asr"] is True and new["cues"] == []
     assert new["project"]["asr_language"] == "Romanian"
-    assert new["project"]["asr_model"] == "whisper"
+    assert new["project"]["asr_model"] == "ollama:frozenlab/qwen3-asr:1.7b"
     assert new["project"]["timing_warnings"] == []
     assert new["project"]["name"].count("nueva transcripción") == 1
     assert client.get(f"/api/projects/{pid}").json() == before
@@ -744,7 +744,7 @@ def test_selected_audio_is_saved_and_sent_to_worker(client, monkeypatch):
     assert (
         client.post(
             f"/api/projects/{pid}/start",
-            json={"source": "asr", "action": "edit", "audio_index": 3},
+            json={"source": "asr", "action": "edit", "audio_index": 3, "asr_model": "qwen"},
         ).status_code
         == 200
     )
@@ -784,7 +784,7 @@ def test_transcribe_lands_editable_without_edit_mode(client, monkeypatch):
     monkeypatch.setattr(worker, "mac_post", native)
     assert (
         client.post(
-            f"/api/projects/{pid}/start", json={"source": "asr", "action": "edit"}
+            f"/api/projects/{pid}/start", json={"source": "asr", "action": "edit", "asr_model": "qwen"}
         ).status_code
         == 200
     )
@@ -843,6 +843,18 @@ def test_selected_ollama_asr_model_is_checked_and_persisted(client, monkeypatch)
     body["asr_model"] = "ollama:remote:cloud"
     assert client.post(f"/api/projects/{other}/start", json=body).status_code == 400
     assert client.get(f"/api/projects/{other}").json()["project"]["state"] == "draft"
+
+
+def test_new_asr_defaults_to_installed_ollama_model(client, monkeypatch):
+    from app.project_sources import reference
+
+    pid = local_project()
+    assert client.get(f"/api/projects/{pid}").json()["project"]["asr_model"] == "ollama:frozenlab/qwen3-asr:1.7b"
+    assert main.RecipeConfig(name="Receta", translation_model="local").asr_model == "ollama:frozenlab/qwen3-asr:1.7b"
+    monkeypatch.setattr(main, "queue", lambda: SimpleNamespace(enqueue=lambda *a, **kw: None))
+    monkeypatch.setattr(main, "native_request", lambda method, path, **kw: SimpleNamespace(json=lambda: [{"name": "frozenlab/qwen3-asr:1.7b"}]))
+    assert client.post(f"/api/projects/{pid}/start", json={"source": "asr", "action": "edit"}).status_code == 200
+    assert reference(pid)["asr_model"] == "ollama:frozenlab/qwen3-asr:1.7b"
 
 
 def test_model_deletion_rejects_active_projects_and_requires_local_header(

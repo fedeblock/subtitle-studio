@@ -40,6 +40,7 @@ from app.subtitles import export, parse_srt
 from app.asr_comparison import compare_to_reference
 
 MAX_BYTES = 2 * 1024 * 1024 * 1024
+DEFAULT_ASR_MODEL = "ollama:frozenlab/qwen3-asr:1.7b"
 ALLOWED = {".mp4", ".mov", ".mkv", ".mp3", ".wav", ".m4a", ".webm", ".flac"}
 
 
@@ -151,7 +152,7 @@ def as_project(p, db=None):
         action=info.get("action", "translate"),
         prefer_asr=info.get("prefer_asr", False),
         asr_language=info.get("asr_language"),
-        asr_model=info.get("asr_model", "qwen"),
+        asr_model=info.get("asr_model") or (DEFAULT_ASR_MODEL if p.state == "draft" else "qwen"),
         target_language=info.get("target_language", "Spanish"),
         translation_language_known=bool(info.get("target_language")),
         translation_model=info.get("translation_model"),
@@ -227,7 +228,7 @@ def require_local_action(request: Request):
 class RecipeConfig(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     source_pref: Literal["recommended", "english", "asr"] = "recommended"
-    asr_model: str = Field(default="qwen", pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
+    asr_model: str = Field(default=DEFAULT_ASR_MODEL, pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
     asr_language: str | None = Field(default=None, max_length=64)
     target_language: Literal[
         "Spanish",
@@ -870,7 +871,7 @@ class StartRequest(BaseModel):
     action: Literal["translate", "edit"] = "translate"
     audio_index: int | None = Field(default=None, ge=0)
     asr_language: str | None = Field(default=None, min_length=1, max_length=64)
-    asr_model: str = Field(default="qwen", pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
+    asr_model: str = Field(default=DEFAULT_ASR_MODEL, pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
 
 
 @app.post("/api/projects/{pid}/retranscribe")
@@ -894,6 +895,8 @@ def retranscribe_project(pid: str, request: Request):
         folder = pathlib.Path(DATA) / new_id
         folder.mkdir(parents=True)
         info.update(prefer_asr=True, timing_warnings=[])
+        if not info.get("asr_model", "").startswith("ollama:"):
+            info["asr_model"] = DEFAULT_ASR_MODEL
         (folder / "source.json").write_text(json.dumps(info, ensure_ascii=False))
         db.add(
             Project(

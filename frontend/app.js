@@ -460,7 +460,7 @@ function renderWorkspace() {
   if ($("start-project")) {
     $("start-project").onclick = () => startProject(p.id);
     if ($('find-ollama-asr')) $('find-ollama-asr').onclick = () => loadOllamaAsrModels(p.id);
-    if (p.asr_model?.startsWith('ollama:')) void loadOllamaAsrModels(p.id);
+    if ((p.asr_model || DEFAULT_ASR_MODEL).startsWith('ollama:')) void loadOllamaAsrModels(p.id);
     $("subtitle-source").onchange = () => {
       updateDraftAction();
       return loadSubtitlePreview(p.id);
@@ -1315,7 +1315,7 @@ async function startProject(pid) {
         source,
         action: "edit",
         asr_language: source === "asr" ? ($("asr-language")?.value || null) : null,
-        asr_model: source === "asr" ? ($("asr-model")?.value || "qwen") : "qwen",
+        asr_model: source === "asr" ? ($("asr-model")?.value || DEFAULT_ASR_MODEL) : DEFAULT_ASR_MODEL,
         audio_index:
           source === "asr" && $("audio-track")
             ? Number($("audio-track").value)

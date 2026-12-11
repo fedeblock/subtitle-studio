@@ -1,5 +1,6 @@
+const DEFAULT_ASR_MODEL = 'ollama:frozenlab/qwen3-asr:1.7b';
 function asrModelPicker(project) {
-  const previous = project.asr_model || 'qwen';
+  const previous = project.asr_model || DEFAULT_ASR_MODEL;
   const ollama = previous.startsWith('ollama:');
   return `<label>Modelo <select id="asr-model"><option value="qwen" ${previous === 'qwen' ? 'selected' : ''}>Qwen3-ASR 1.7B · MLX</option><option value="whisper" ${previous === 'whisper' ? 'selected' : ''}>Whisper large-v3 · MLX</option>${ollama ? `<option value="${esc(previous)}" selected data-unavailable="true">${esc(previous.slice(7))} · comprobando Ollama</option>` : ''}</select></label> <button type="button" id="find-ollama-asr">Buscar modelos en Ollama</button><p class="source-note" id="asr-ollama-status">Qwen y Whisper se descargan al primer uso. Ollama utiliza modelos de audio locales ya instalados.</p>`;
 }
@@ -23,7 +24,7 @@ async function loadOllamaAsrModels(pid) {
       const option = document.createElement('option');
       option.value = previous; option.textContent = `${previous.slice(7)} · no disponible`; option.dataset.unavailable = 'true'; option.selected = true; select.appendChild(option);
     }
-    status.textContent = models.length ? 'Ollama: modelos locales con entrada de audio. Su compatibilidad y tiempos deben comprobarse.' : 'No hay modelos locales de audio en Ollama. Puedes instalar uno y volver a buscar.';
+    status.textContent = previous.startsWith('ollama:') && !models.some(model => `ollama:${model.name}` === previous) ? 'El modelo seleccionado no está disponible en Ollama. Instálalo o elige otro modelo y vuelve a buscar.' : 'Ollama: modelos locales con entrada de audio. Su compatibilidad y tiempos deben comprobarse. Los modelos MLX se descargan al elegirlos si faltan.';
   } catch (error) {
     if ($('asr-model') === select) status.textContent = 'No se puede consultar Ollama. Ábrelo y vuelve a buscar.';
   }
