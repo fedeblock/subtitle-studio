@@ -3,6 +3,7 @@ import wave
 from types import SimpleNamespace
 
 import pytest
+import requests
 
 
 class Reply:
@@ -30,6 +31,75 @@ def test_discovery_only_offers_local_audio_models():
     assert discover_models("http://127.0.0.1:11434", Session()) == [{"name": "audio:latest", "size": 123}]
     with pytest.raises(ValueError, match="local"):
         discover_models("https://ollama.com", Session())
+
+
+def test_discovery_keeps_valid_models_when_other_inspections_fail(caplog):
+    from ollama_asr import discover_models
+
+    class FailedReply(Reply):
+        def raise_for_status(self):
+            raise requests.HTTPError("modelo eliminado")
+
+    class Session:
+        def get(self, url, **kwargs):
+            return Reply({"models": [
+                {"name": "removed:latest", "size": 1},
+                {"name": "broken:latest", "size": 1},
+                {"name": "healthy:latest", "size": 42},
+            ]})
+
+        def post(self, url, json, **kwargs):
+            if json["model"] == "removed:latest":
+                return FailedReply(None)
+            if json["model"] == "broken:latest":
+                return Reply({"details": "corrupt", "capabilities": ["audio", "completion"]})
+            return Reply({"capabilities": ["audio", "completion"]})
+
+    assert discover_models("http://localhost:11434", Session()) == [
+        {"name": "healthy:latest", "size": 42}
+    ]
+    assert "removed:latest" in caplog.text and "broken:latest" in caplog.text
+
+
+def test_discovery_reports_inspection_failure_for_required_model():
+    from ollama_asr import discover_models
+
+    class Session:
+        def get(self, url, **kwargs):
+            return Reply({"models": [{"name": "target:latest", "size": 1}, {"name": "other:latest", "size": 1}]})
+
+        def post(self, url, json, **kwargs):
+            if json["model"] == "target:latest":
+                raise requests.Timeout("inspección agotada")
+            return Reply({"capabilities": ["audio", "completion"]})
+
+    with pytest.raises(requests.Timeout):
+        discover_models("http://localhost:11434", Session(), required_models={"target:latest"})
+
+
+def test_discovery_reports_failure_when_all_inspections_fail():
+    from ollama_asr import discover_models
+
+    class Session:
+        def get(self, url, **kwargs):
+            return Reply({"models": [{"name": "broken:latest", "size": 1}]})
+
+        def post(self, url, json, **kwargs):
+            raise requests.ConnectionError("servicio desconectado")
+
+    with pytest.raises(requests.ConnectionError):
+        discover_models("http://localhost:11434", Session())
+
+
+def test_discovery_propagates_global_list_failure():
+    from ollama_asr import discover_models
+
+    class Session:
+        def get(self, url, **kwargs):
+            raise requests.ConnectionError("servicio desconectado")
+
+    with pytest.raises(requests.ConnectionError):
+        discover_models("http://localhost:11434", Session())
 
 
 def test_chunk_uses_selected_audio_language_and_marks_approximate_times(monkeypatch):

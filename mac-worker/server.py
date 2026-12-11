@@ -451,7 +451,11 @@ def transcribe_chunk(req: ChunkTranscribeRequest):
             raise HTTPException(400, "Pista de audio no autorizada o inexistente")
     if req.model.startswith("ollama:"):
         try:
-            available = {item["name"] for item in discover_asr_models()}
+            available = {
+                item["name"] for item in discover_asr_models(
+                    required_models={req.model[7:]}
+                )
+            }
         except Exception as exc:
             raise HTTPException(503, "No se pueden consultar los modelos de transcripción de Ollama") from exc
         if req.model[7:] not in available:
@@ -546,7 +550,10 @@ def compare_models(req: CompareASRRequest):
             raise HTTPException(400, "Elige dos modelos distintos")
         if any(model.startswith("ollama:") for model in req.models):
             try:
-                available = {item["name"] for item in discover_asr_models()}
+                required = {model[7:] for model in req.models if model.startswith("ollama:")}
+                available = {
+                    item["name"] for item in discover_asr_models(required_models=required)
+                }
             except Exception as exc:
                 raise HTTPException(503, "No se pueden consultar los modelos de Ollama") from exc
             if any(
@@ -651,8 +658,8 @@ def ollama_models():
     ]
 
 
-def discover_asr_models():
-    return discover_models(OLLAMA)
+def discover_asr_models(*, required_models=None):
+    return discover_models(OLLAMA, required_models=required_models)
 
 
 @app.get("/ollama/asr-models")

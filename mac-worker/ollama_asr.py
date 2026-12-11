@@ -1,6 +1,7 @@
 """Local Ollama audio discovery and 30-second transcription adapter."""
 
 import io
+import logging
 import re
 import wave
 from urllib.parse import urlsplit
@@ -8,6 +9,8 @@ from urllib.parse import urlsplit
 import requests
 
 from model_runtime import whisper_chunk_payload
+
+logger = logging.getLogger(__name__)
 
 
 def local_url(base):
@@ -27,13 +30,18 @@ def client():
     return session
 
 
-def discover_models(base, session=None):
+def discover_models(base, session=None, *, required_models=None):
     base = local_url(base)
     session = session or client()
+    required_models = set(required_models or ())
     response = session.get(base + "/api/tags", timeout=10, allow_redirects=False)
     response.raise_for_status()
     models = []
+    inspected = 0
+    last_error = None
     for item in response.json().get("models", []):
+        if not isinstance(item, dict):
+            continue
         name = item.get("name", "")
         size = item.get("size", 0)
         if (
@@ -43,14 +51,38 @@ def discover_models(base, session=None):
             or not isinstance(size, (int, float)) or size <= 0
         ):
             continue
-        info = session.post(base + "/api/show", json={"model": name}, timeout=10, allow_redirects=False)
-        info.raise_for_status()
-        details = info.json()
-        if details.get("remote_host") or details.get("remote_model") or (details.get("details") or {}).get("remote_host"):
+        try:
+            info = session.post(
+                base + "/api/show", json={"model": name}, timeout=10,
+                allow_redirects=False,
+            )
+            info.raise_for_status()
+            details = info.json()
+            if not isinstance(details, dict):
+                raise ValueError("Detalles del modelo inválidos")
+            metadata = details.get("details")
+            if metadata is None:
+                metadata = {}
+            if not isinstance(metadata, dict):
+                raise ValueError("Metadatos del modelo inválidos")
+            capabilities = details.get("capabilities", [])
+            if not isinstance(capabilities, list) or not all(
+                isinstance(capability, str) for capability in capabilities
+            ):
+                raise ValueError("Capacidades del modelo inválidas")
+        except (requests.RequestException, ValueError) as exc:
+            logger.warning("No se pudo inspeccionar el modelo Ollama %s (%s)", name, type(exc).__name__)
+            if name in required_models:
+                raise
+            last_error = exc
             continue
-        capabilities = details.get("capabilities", [])
+        inspected += 1
+        if details.get("remote_host") or details.get("remote_model") or metadata.get("remote_host"):
+            continue
         if "audio" in capabilities and "completion" in capabilities:
             models.append({"name": name, "size": size})
+    if not inspected and last_error is not None:
+        raise last_error
     return models
 
 

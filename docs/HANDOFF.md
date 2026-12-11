@@ -2,6 +2,11 @@
 
 # Subtitle Studio — traspaso de desarrollo
 
+## Situación: 11 de diciembre de 2026
+
+- El descubrimiento ASR de Ollama aísla los fallos al inspeccionar cada modelo y registra una advertencia con su nombre y el tipo de error. Una respuesta HTTP fallida, un timeout o unos metadatos inválidos de un modelo ajeno no ocultan los demás. Si falla la lista general, fallan todas las inspecciones o falla la del modelo requerido por una transcripción o comparación, se devuelve un error temporal; no se confunde con que el modelo no esté instalado. No se relajan las comprobaciones de servidor local, modelo remoto y capacidades.
+- Verificación: 175 pruebas de Python y 117 de interfaz aprobadas. Cubren el descubrimiento parcial y los errores globales o del modelo seleccionado, además del flujo del gateway para transcripción y comparación. El gateway se reinició sin trabajos ni conexiones activas y la aplicación volvió a mostrar los modelos detectados. Python emitió una advertencia de depreciación de AnyIO/Starlette.
+
 ## Situación: 10 de diciembre de 2026
 
 - La transcripción admite modelos locales de Ollama que anuncian entrada de audio y generación de texto, además de Qwen y Whisper con MLX. La selección de modelo, pista e idioma se conserva en el proyecto y en la reanudación; el gateway rechaza modelos remotos y valida la lista de modelos disponibles. La API y la interfaz se actualizaron en Docker y el gateway nativo se reinició sin transcripciones activas.
