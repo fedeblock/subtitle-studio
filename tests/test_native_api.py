@@ -394,7 +394,7 @@ def test_retranscribe_creates_new_draft_without_touching_original(client):
     assert new_id != pid and new["project"]["state"] == "draft"
     assert new["project"]["prefer_asr"] is True and new["cues"] == []
     assert new["project"]["asr_language"] == "Romanian"
-    assert new["project"]["asr_model"] == "whisper"
+    assert new["project"]["asr_model"] == "ollama:frozenlab/qwen3-asr:1.7b"
     assert new["project"]["timing_warnings"] == []
     assert new["project"]["name"].count("nueva transcripción") == 1
     assert client.get(f"/api/projects/{pid}").json() == before
@@ -744,7 +744,7 @@ def test_selected_audio_is_saved_and_sent_to_worker(client, monkeypatch):
     assert (
         client.post(
             f"/api/projects/{pid}/start",
-            json={"source": "asr", "action": "edit", "audio_index": 3},
+            json={"source": "asr", "action": "edit", "audio_index": 3, "asr_model": "qwen"},
         ).status_code
         == 200
     )
@@ -784,7 +784,7 @@ def test_transcribe_lands_editable_without_edit_mode(client, monkeypatch):
     monkeypatch.setattr(worker, "mac_post", native)
     assert (
         client.post(
-            f"/api/projects/{pid}/start", json={"source": "asr", "action": "edit"}
+            f"/api/projects/{pid}/start", json={"source": "asr", "action": "edit", "asr_model": "qwen"}
         ).status_code
         == 200
     )
@@ -826,6 +826,35 @@ def test_selected_asr_language_is_preserved_for_transcription(client, monkeypatc
     assert response.status_code == 200
     assert reference(pid)["asr_language"] == "Romanian"
     assert reference(pid)["asr_model"] == "whisper"
+
+
+def test_selected_ollama_asr_model_is_checked_and_persisted(client, monkeypatch):
+    from app.project_sources import reference
+
+    pid = local_project()
+    monkeypatch.setattr(main, "queue", lambda: SimpleNamespace(enqueue=lambda *a, **kw: None))
+    monkeypatch.setattr(main, "native_request", lambda method, path, **kw: SimpleNamespace(json=lambda: [{"name": "voice:latest"}]))
+    body = {"source": "asr", "action": "edit", "asr_language": "Romanian", "asr_model": "ollama:voice:latest"}
+    assert client.post(f"/api/projects/{pid}/start", json=body).status_code == 200
+    assert reference(pid)["asr_model"] == "ollama:voice:latest"
+    assert reference(pid)["asr_language"] == "Romanian"
+
+    other = local_project()
+    body["asr_model"] = "ollama:remote:cloud"
+    assert client.post(f"/api/projects/{other}/start", json=body).status_code == 400
+    assert client.get(f"/api/projects/{other}").json()["project"]["state"] == "draft"
+
+
+def test_new_asr_defaults_to_installed_ollama_model(client, monkeypatch):
+    from app.project_sources import reference
+
+    pid = local_project()
+    assert client.get(f"/api/projects/{pid}").json()["project"]["asr_model"] == "ollama:frozenlab/qwen3-asr:1.7b"
+    assert main.RecipeConfig(name="Receta", translation_model="local").asr_model == "ollama:frozenlab/qwen3-asr:1.7b"
+    monkeypatch.setattr(main, "queue", lambda: SimpleNamespace(enqueue=lambda *a, **kw: None))
+    monkeypatch.setattr(main, "native_request", lambda method, path, **kw: SimpleNamespace(json=lambda: [{"name": "frozenlab/qwen3-asr:1.7b"}]))
+    assert client.post(f"/api/projects/{pid}/start", json={"source": "asr", "action": "edit"}).status_code == 200
+    assert reference(pid)["asr_model"] == "ollama:frozenlab/qwen3-asr:1.7b"
 
 
 def test_model_deletion_rejects_active_projects_and_requires_local_header(
@@ -870,6 +899,22 @@ def test_model_comparison_does_not_modify_project(client, monkeypatch):
     assert calls[0][1] == "/compare-models"
     assert calls[0][2]["json"]["segment_start"] == 30
     assert client.get(f"/api/projects/{pid}").json() == before
+
+
+def test_comparison_scores_against_explicit_subtitle_reference(client, monkeypatch):
+    from app.core import Cue
+    pid = local_project()
+    with SessionLocal() as db:
+        db.add(Cue(id=str(uuid.uuid4()), project_id=pid, position=0, start=30, end=32, original="Hola mundo", translated=""))
+        db.commit()
+    srt = "1\n00:00:30,000 --> 00:00:32,000\nHola mundo\n"
+    monkeypatch.setattr(main, "native_request", lambda *a, **k: SimpleNamespace(json=lambda: {"results": {"ollama:voice:latest": {"srt": srt, "estimated_timing": True}, "whisper": {"srt": srt}}}))
+    response = client.post(f"/api/projects/{pid}/compare-models", headers={"X-Studio-Local": "1"}, json={"segment_start": 30, "models": ["ollama:voice:latest", "whisper"], "use_reference": True})
+    assert response.status_code == 200
+    result = response.json()
+    assert result["reference"][0]["original"] == "Hola mundo"
+    assert result["results"]["ollama:voice:latest"]["metrics"] == {"word_error_rate": 0, "speech_overlap_f1": None}
+    assert result["results"]["whisper"]["metrics"]["speech_overlap_f1"] == 1
 
 
 def test_start_rejects_new_view_mode_without_changing_draft(client):

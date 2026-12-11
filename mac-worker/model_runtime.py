@@ -17,9 +17,11 @@ class ASRRuntime:
         idle_seconds=600,
         clock=time.monotonic,
         whisper_factory=None,
+        ollama_factory=None,
     ):
         self.factory = factory
         self.whisper_factory = whisper_factory
+        self.ollama_factory = ollama_factory
         self.cleanup = cleanup
         self.idle_seconds = idle_seconds
         self.clock = clock
@@ -52,17 +54,20 @@ class ASRRuntime:
         finally:
             self.operation_lock.release()
 
-    def compare_chunk(self, path, start, audio_index=None, language=None):
+    def compare_chunk(self, path, start, audio_index=None, language=None, models=None):
         with self.operation_lock:
             return self.executor.submit(
-                self._compare_chunk, path, start, audio_index, language
+                self._compare_chunk, path, start, audio_index, language, models
             ).result()
 
-    def _compare_chunk(self, path, start, audio_index, language):
+    def _compare_chunk(self, path, start, audio_index, language, models):
         results = {}
-        for model in ("qwen", "whisper"):
+        for model in (models or ("qwen", "whisper")):
             began = self.clock()
-            result = self._transcribe_chunk(path, start, audio_index, language, model)
+            try:
+                result = self._transcribe_chunk(path, start, audio_index, language, model)
+            except Exception as exc:
+                result = {"error": str(exc)[-500:]}
             results[model] = {
                 **result,
                 "elapsed_seconds": round(self.clock() - began, 1),
@@ -71,12 +76,19 @@ class ASRRuntime:
 
     def _transcribe_chunk(self, path, start, audio_index, language, model):
         try:
-            if model not in ("qwen", "whisper"):
+            if model not in ("qwen", "whisper") and not model.startswith("ollama:"):
                 raise ValueError("Modelo no disponible")
             if self.session is not None and self.model_name != model:
                 self._unload()
             if self.session is None:
-                factory = self.factory if model == "qwen" else self.whisper_factory
+                if model == "qwen":
+                    factory = self.factory
+                elif model == "whisper":
+                    factory = self.whisper_factory
+                else:
+                    factory = (
+                        lambda: self.ollama_factory(model[7:])
+                    ) if self.ollama_factory else None
                 if factory is None:
                     raise ValueError("Modelo no disponible")
                 self.session = factory()

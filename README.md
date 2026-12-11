@@ -14,7 +14,7 @@
 ![Ollama](https://img.shields.io/badge/LLM-Ollama-black)
 ![SRT · VTT](https://img.shields.io/badge/export-SRT%20%C2%B7%20VTT-informational)
 
-Transcripción, traducción a un idioma de destino, edición por segmento y exportación SRT/VTT. Frontend Nginx, API FastAPI, worker RQ, PostgreSQL y Redis ejecutan en Docker. Qwen3-ASR y su alineador ejecutan con **MLX/Metal nativo en macOS**; Ollama también es nativo.
+Transcripción, traducción a un idioma de destino, edición por segmento y exportación SRT/VTT. Frontend Nginx, API FastAPI, worker RQ, PostgreSQL y Redis ejecutan en Docker. Ollama ejecuta de forma nativa en macOS; opcionalmente, Qwen3-ASR y su alineador también pueden ejecutarse con **MLX/Metal**.
 
 ## Preparación y arranque
 
@@ -29,6 +29,8 @@ cd mi-subtitle-studio
 
 El comando solo crea archivos en un directorio nuevo; no instala servicios ni descarga modelos. A continuación se requieren macOS con Apple Silicon y Docker, y se siguen los pasos de preparación de abajo. El funcionamiento, la reproducción y el procesamiento son locales.
 
+La versión publicada actualmente en npm puede ser anterior a este repositorio. Para probar las funciones de la versión preliminar, usa el código de GitHub y sigue los pasos desde el checkout.
+
 Requisitos: macOS Apple Silicon, Docker Desktop en ejecución, Python 3.12, FFmpeg y Ollama. `setup.sh` puede instalar Python/FFmpeg con Homebrew si faltan. Se necesita espacio para vídeos y pesos; la primera descarga requiere Internet.
 
 Desde este checkout:
@@ -38,6 +40,8 @@ bash scripts/setup.sh
 # Instala/abre Ollama desde https://ollama.com/download/mac si falta.
 # Descarga a disco el modelo configurado; esto no lo precarga en memoria:
 ollama pull qwen3:14b-q8_0
+# Modelo predeterminado para transcribir con Ollama:
+ollama pull frozenlab/qwen3-asr:1.7b
 
 # Instala una vez el gateway como servicio del usuario de macOS.
 # macOS lo activa bajo demanda y lo apaga tras 10 minutos sin actividad.
@@ -63,9 +67,17 @@ Si Whisper devuelve marcas que exceden la duración del audio decodificado, se a
 
 Ante un error temporal de conexión o una respuesta temporal del servicio, el worker reintenta hasta tres veces la misma petición, esperando 2, 4 y 8 segundos entre intentos. Esto se aplica a la transcripción, la traducción y la mejora; los datos ya guardados se conservan. Los errores de configuración o solicitudes inválidas se muestran sin reintentos. Si se agotan, el proyecto queda en estado fallido y **Reintentar pendientes** permite continuarlo desde el último punto guardado.
 
-Al elegir transcribir se puede seleccionar **Qwen3-ASR 1.7B** o **Whisper large-v3**. Los modelos se descargan a la caché local de Hugging Face cuando se necesitan; Whisper ocupa aproximadamente 3,1 GB. En **Audio y modelos**, junto al reproductor, se puede consultar el espacio utilizado, descargar o verificar los archivos y borrar el modelo elegido. La caché puede compartirse con otras aplicaciones: borrar un modelo también lo elimina para ellas, tras una confirmación. No se borran vídeos ni subtítulos.
+Al elegir transcribir se puede seleccionar **Qwen3-ASR 1.7B** o **Whisper large-v3**. Los modelos se descargan a la caché local de Hugging Face cuando se necesitan; Whisper ocupa aproximadamente 3,1 GB. En **Audio y modelos**, junto al reproductor, se pueden consultar el espacio y las rutas de los archivos detectados en el Mac, descargarlos o verificarlos y borrar el modelo elegido. Por defecto, la caché está en `~/.cache/huggingface/hub`; las variables de configuración de Hugging Face pueden cambiarla. La caché puede compartirse con otras aplicaciones: borrar un modelo también lo elimina para ellas, tras una confirmación. No se borran vídeos ni subtítulos. Los LLM usados para traducción y mejora se gestionan por separado mediante Ollama; la aplicación consulta los modelos que Ollama tiene disponibles.
 
-En un proyecto terminado o fallido, **Volver a transcribir** abre un proyecto nuevo que apunta al mismo vídeo y permite elegir de nuevo la pista de audio, el idioma y el modelo. La transcripción, las ediciones y la traducción anteriores quedan en el proyecto original; el vídeo no se duplica.
+Las nuevas transcripciones y recetas de lotes usan por defecto `frozenlab/qwen3-asr:1.7b` de Ollama. Instálalo previamente con `ollama pull frozenlab/qwen3-asr:1.7b`; si no está disponible, el selector lo indica y permite elegir otro modelo, sin sustituirlo automáticamente por MLX. **Buscar modelos en Ollama** actualiza la lista. Se muestran modelos instalados que anuncian entrada de audio y generación de texto; esas capacidades no garantizan que estén especializados en transcribir ni que funcionen bien en todos los idiomas. La opción solo admite un servidor Ollama en loopback y excluye modelos remotos. El audio se procesa localmente por tramos, con la pista y el idioma seleccionados; no se copia el vídeo. La API de Ollama ofrece tiempos por fragmento, no alineación por palabra: las entradas pueden abarcar hasta 30 segundos y quedan marcadas para revisión. Qwen y Whisper con MLX siguen disponibles para obtener tiempos más detallados y descargan sus pesos si se eligen y faltan. La aplicación no descarga ni elimina modelos de Ollama automáticamente.
+
+Si Ollama no puede inspeccionar un modelo concreto, se omite de la lista y se registra una advertencia en el log del gateway; los demás modelos válidos siguen disponibles. Si falla la consulta general, fallan todas las inspecciones o no se puede comprobar el modelo seleccionado para una tarea, el gateway devuelve un error temporal en vez de tratarlo como un modelo inexistente. Consulta `~/Library/Logs/subtitle-studio-gateway.err.log` para identificar los modelos omitidos.
+
+En **Audio y modelos → Modelos de transcripción**, el comparador permite elegir dos modelos MLX u Ollama y ejecutar ambos sobre la misma pista y los 30 segundos siguientes a la posición del vídeo. Se muestran sus textos, tiempos y duración de ejecución sin modificar el proyecto. Si activas **Usar los subtítulos originales actuales como referencia**, se calcula la tasa de errores de palabras (WER: menor es mejor, puede superar el 100 %) y la coincidencia temporal entre intervalos de subtítulos (F1: mayor es mejor). La referencia debe estar revisada, en el idioma del audio y sincronizada; las entradas que crucen el límite del fragmento pueden alterar la tasa de palabras. La coincidencia temporal no es una medición de precisión por palabra. Cuando el modelo devuelve tiempos aproximados, no se presenta esa puntuación temporal. Las variantes MLX ausentes pueden descargarse al compararlas; los modelos de Ollama deben estar instalados antes.
+
+La API de transcripción de Ollama no expone un ajuste de permanencia por petición; su propio ajuste `OLLAMA_KEEP_ALIVE` determina cuánto permanece el modelo en memoria. El límite de inactividad de diez minutos de Subtitle Studio sigue aplicándose a los modelos MLX.
+
+En un proyecto terminado o fallido, **Volver a transcribir** abre un proyecto nuevo que apunta al mismo vídeo y permite elegir de nuevo la pista de audio, el idioma y el modelo. Conserva el idioma y el modelo si era de Ollama; si era MLX, propone el modelo predeterminado de Ollama. La transcripción, las ediciones y la traducción anteriores quedan en el proyecto original; el vídeo no se duplica. Las recetas ya guardadas conservan el modelo seleccionado al crearlas.
 
 Al seleccionar una pista o archivo de subtítulos, su vista previa aparece debajo de una lista de fuentes desplazable. Si el vídeo está pausado al principio y no hay subtítulo en ese instante, la aplicación va a la primera línea para mostrarla sobre la imagen sin reproducir automáticamente. Si ya estabas viendo otro momento, conserva esa posición; al seleccionar cualquier línea de la tabla, el vídeo salta a su marca de entrada.
 
@@ -100,7 +112,7 @@ La acción opcional **Mejorar transcripción** permite elegir entre los modelos 
 ## Modelos bajo demanda y memoria
 
 - Arrancar la web o el gateway no descarga ni carga pesos.
-- La primera transcripción crea `Session` y `ForcedAligner` de `mlx-qwen3-asr==0.4.4`; descarga los pesos ausentes a la caché local de Hugging Face. La agrupación de palabras en subtítulos usa el formateador de esa versión.
+- Si se elige Qwen con MLX, la primera transcripción crea `Session` y `ForcedAligner` de `mlx-qwen3-asr==0.4.4`; descarga los pesos ausentes a la caché local de Hugging Face. La agrupación de palabras en subtítulos usa el formateador de esa versión.
 - Carga, inferencia y liberación MLX ocurren en **un único hilo**. La sesión y el alineador se reutilizan. Tras **600 segundos desde el fin del último uso**, el barrido (cada segundo) elimina sus referencias, ejecuta GC y vacía la caché Metal. No interrumpe una inferencia en marcha. Los pesos siguen en disco.
 - Ollama recibe `keep_alive: "10m"` en cada generación y gestiona su descarga de memoria. Debe tener el modelo descargado previamente; no se sustituye por un servicio Docker.
 - El despliegue previsto tiene un worker RQ; el gateway serializa ASR. En modo launchd el gateway se activa al recibir una conexión y se apaga tras 10 minutos sin actividad; el puerto queda reservado por macOS. No activar múltiples procesos Uvicorn: duplicarían los modelos.
@@ -110,6 +122,10 @@ Referencias: [API de sesión MLX](https://github.com/moona3k/mlx-qwen3-asr/blob/
 ## Datos y límites
 
 ### Sincronizar subtítulos con el audio
+
+En **Herramientas de subtítulos → Ajustar tiempos globalmente**, puedes introducir un desplazamiento en segundos: positivo para retrasar los subtítulos y negativo para adelantarlos. Opcionalmente indica los FPS para los que se preparó el subtítulo y los de la versión del vídeo; se aplica la relación `FPS de subtítulos / FPS de vídeo` y después el desplazamiento. Los valores habituales 23.976, 29.97 y 59.94 se calculan como tasas fraccionarias exactas. Cambiar FPS del contenedor no siempre cambia la duración: usa la conversión solo cuando las versiones realmente difieren en velocidad. Para cortes o escenas añadidas en mitad de la película puede ser necesario ajustar por tramos o usar puntos de referencia.
+
+La propuesta aparece junto al vídeo y permite alternar entre los tiempos actuales y los propuestos, saltar a una entrada, descartar o aplicar. Los tiempos negativos o inválidos se rechazan sin modificar los subtítulos. Tras aplicar, **Deshacer sincronización** recupera los tiempos durante la sesión si nadie los ha cambiado; los archivos originales no se sobrescriben.
 
 En un proyecto local con subtítulos ya incorporados, elige la pista en «Pista de audio» y pulsa «Sincronizar con audio». ffsubsync analiza localmente cuándo hay voz y propone tiempos nuevos; no necesita transcribir ni descargar un modelo de voz. Compara los tiempos y previsualiza la propuesta sobre el vídeo antes de aplicarla. «Descartar» conserva los tiempos actuales; después de aplicar, «Deshacer sincronización» permite revertirlos durante la sesión, siempre que los tiempos no hayan cambiado. Exporta el resultado por separado: el archivo original no se sobrescribe.
 

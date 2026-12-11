@@ -76,6 +76,71 @@ def test_chunk_transcription_passes_language_and_offset_to_runtime(
     ]
 
 
+def test_ollama_model_must_be_discovered_before_transcription(gateway, monkeypatch, tmp_path):
+    source = tmp_path / "clip.mkv"
+    source.write_bytes(b"video")
+    monkeypatch.setattr(server, "resolve_source", lambda pid: source)
+    monkeypatch.setattr(server, "discover_asr_models", lambda **kw: [{"name": "audio:latest", "size": 1}])
+    seen = []
+    monkeypatch.setattr(server.app.state.asr, "transcribe_chunk", lambda path, start, **kw: seen.append(kw) or {"srt": "", "end_of_audio": True})
+    headers = {"X-Worker-Token": server.TOKEN}
+    request = {"project_id": str(uuid.uuid4()), "segment_start": 0, "model": "ollama:audio:latest"}
+    assert gateway.post("/transcribe-chunk", json=request, headers=headers).status_code == 200
+    assert seen[0]["model"] == "ollama:audio:latest"
+    request["model"] = "ollama:remote:cloud"
+    assert gateway.post("/transcribe-chunk", json=request, headers=headers).status_code == 400
+
+
+def test_transcription_returns_retryable_error_when_selected_model_inspection_fails(gateway, monkeypatch, tmp_path):
+    import requests
+
+    monkeypatch.setattr(server, "resolve_source", lambda pid: tmp_path / "clip.wav")
+    seen = []
+
+    def failing_discovery(*, required_models=None):
+        seen.append(required_models)
+        raise requests.Timeout("inspección agotada")
+
+    monkeypatch.setattr(server, "discover_asr_models", failing_discovery)
+    request = {"project_id": str(uuid.uuid4()), "segment_start": 0, "model": "ollama:voice:latest"}
+    response = gateway.post("/transcribe-chunk", json=request, headers={"X-Worker-Token": server.TOKEN})
+    assert response.status_code == 503
+    assert seen == [{"voice:latest"}]
+
+
+def test_transcription_continues_when_unrelated_model_cannot_be_inspected(gateway, monkeypatch, tmp_path):
+    import requests
+    from ollama_asr import discover_models
+
+    class Response:
+        def __init__(self, data):
+            self.data = data
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return self.data
+
+    class Session:
+        def get(self, url, **kwargs):
+            return Response({"models": [{"name": "unrelated:latest", "size": 1}, {"name": "voice:latest", "size": 42}]})
+
+        def post(self, url, json, **kwargs):
+            if json["model"] == "unrelated:latest":
+                raise requests.HTTPError("modelo eliminado")
+            return Response({"capabilities": ["audio", "completion"]})
+
+    monkeypatch.setattr(server, "resolve_source", lambda pid: tmp_path / "clip.wav")
+    monkeypatch.setattr(server, "discover_models", lambda base, *, required_models=None: discover_models(base, Session(), required_models=required_models))
+    seen = []
+    monkeypatch.setattr(server.app.state.asr, "transcribe_chunk", lambda path, start, **kw: seen.append(kw["model"]) or {"srt": "", "end_of_audio": True})
+    request = {"project_id": str(uuid.uuid4()), "segment_start": 30, "model": "ollama:voice:latest"}
+    response = gateway.post("/transcribe-chunk", json=request, headers={"X-Worker-Token": server.TOKEN})
+    assert response.status_code == 200
+    assert seen == ["ollama:voice:latest"]
+
+
 def test_comparison_uses_same_source_track_and_time(gateway, monkeypatch, tmp_path):
     source = tmp_path / "clip.mkv"
     source.write_bytes(b"video")
@@ -99,6 +164,40 @@ def test_comparison_uses_same_source_track_and_time(gateway, monkeypatch, tmp_pa
     assert response.status_code == 200
     assert seen == [(source, 30, {"audio_index": None, "language": "Romanian"})]
     assert set(response.json()["results"]) == {"qwen", "whisper"}
+
+
+def test_comparison_accepts_only_discovered_ollama_models(gateway, monkeypatch, tmp_path):
+    monkeypatch.setattr(server, "resolve_source", lambda pid: tmp_path / "clip.wav")
+    inspections = []
+    monkeypatch.setattr(server, "discover_asr_models", lambda **kw: inspections.append(kw) or [{"name": "voice:latest"}])
+    seen = []
+    monkeypatch.setattr(server.app.state.asr, "compare_chunk", lambda path, start, **kw: seen.append(kw) or {})
+    headers = {"X-Worker-Token": server.TOKEN}
+    payload = {"project_id": str(uuid.uuid4()), "segment_start": 30, "models": ["ollama:voice:latest", "whisper"]}
+    assert gateway.post("/compare-models", json=payload, headers=headers).status_code == 200
+    assert seen[0]["models"] == payload["models"]
+    assert inspections[0]["required_models"] == {"voice:latest"}
+    payload["models"][0] = "ollama:unknown:latest"
+    assert gateway.post("/compare-models", json=payload, headers=headers).status_code == 400
+    payload["models"] = ["whisper", "whisper"]
+    assert gateway.post("/compare-models", json=payload, headers=headers).status_code == 400
+
+
+def test_comparison_reports_temporary_failure_when_selected_model_cannot_be_inspected(gateway, monkeypatch, tmp_path):
+    import requests
+
+    monkeypatch.setattr(server, "resolve_source", lambda pid: tmp_path / "clip.wav")
+    seen = []
+
+    def failing_discovery(*, required_models=None):
+        seen.append(required_models)
+        raise requests.Timeout("inspección agotada")
+
+    monkeypatch.setattr(server, "discover_asr_models", failing_discovery)
+    payload = {"project_id": str(uuid.uuid4()), "segment_start": 0, "models": ["ollama:first:latest", "ollama:second:latest"]}
+    response = gateway.post("/compare-models", json=payload, headers={"X-Worker-Token": server.TOKEN})
+    assert response.status_code == 503
+    assert seen == [{"first:latest", "second:latest"}]
 
 
 def test_symlink_source_cannot_escape_data(gateway, tmp_path):

@@ -37,8 +37,10 @@ from app.core import (
     DATA,
 )
 from app.subtitles import export, parse_srt
+from app.asr_comparison import compare_to_reference
 
 MAX_BYTES = 2 * 1024 * 1024 * 1024
+DEFAULT_ASR_MODEL = "ollama:frozenlab/qwen3-asr:1.7b"
 ALLOWED = {".mp4", ".mov", ".mkv", ".mp3", ".wav", ".m4a", ".webm", ".flac"}
 
 
@@ -150,7 +152,7 @@ def as_project(p, db=None):
         action=info.get("action", "translate"),
         prefer_asr=info.get("prefer_asr", False),
         asr_language=info.get("asr_language"),
-        asr_model=info.get("asr_model", "qwen"),
+        asr_model=info.get("asr_model") or (DEFAULT_ASR_MODEL if p.state == "draft" else "qwen"),
         target_language=info.get("target_language", "Spanish"),
         translation_language_known=bool(info.get("target_language")),
         translation_model=info.get("translation_model"),
@@ -226,7 +228,7 @@ def require_local_action(request: Request):
 class RecipeConfig(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     source_pref: Literal["recommended", "english", "asr"] = "recommended"
-    asr_model: Literal["qwen", "whisper"] = "qwen"
+    asr_model: str = Field(default=DEFAULT_ASR_MODEL, pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
     asr_language: str | None = Field(default=None, max_length=64)
     target_language: Literal[
         "Spanish",
@@ -869,7 +871,7 @@ class StartRequest(BaseModel):
     action: Literal["translate", "edit"] = "translate"
     audio_index: int | None = Field(default=None, ge=0)
     asr_language: str | None = Field(default=None, min_length=1, max_length=64)
-    asr_model: Literal["qwen", "whisper"] = "qwen"
+    asr_model: str = Field(default=DEFAULT_ASR_MODEL, pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
 
 
 @app.post("/api/projects/{pid}/retranscribe")
@@ -893,6 +895,8 @@ def retranscribe_project(pid: str, request: Request):
         folder = pathlib.Path(DATA) / new_id
         folder.mkdir(parents=True)
         info.update(prefer_asr=True, timing_warnings=[])
+        if not info.get("asr_model", "").startswith("ollama:"):
+            info["asr_model"] = DEFAULT_ASR_MODEL
         (folder / "source.json").write_text(json.dumps(info, ensure_ascii=False))
         db.add(
             Project(
@@ -911,6 +915,8 @@ class CompareRequest(BaseModel):
     segment_start: int = Field(ge=0)
     audio_index: int | None = Field(default=None, ge=0)
     language: str | None = Field(default=None, min_length=1, max_length=64)
+    models: list[str] | None = Field(default=None, min_length=2, max_length=2)
+    use_reference: bool = False
 
 
 def require_idle_projects(db):
@@ -953,10 +959,33 @@ def compare_models(pid: str, body: CompareRequest, request: Request):
             track["index"] for track in reference(pid).get("audio_tracks", [])
         ]:
             raise HTTPException(400, "Pista de audio no encontrada")
-    payload = {"project_id": pid, **body.model_dump()}
-    return native_request(
+        reference_cues = []
+        if body.use_reference:
+            cues = db.scalars(
+                select(Cue).where(
+                    Cue.project_id == pid,
+                    Cue.end > body.segment_start,
+                    Cue.start < body.segment_start + 30,
+                ).order_by(Cue.position)
+            ).all()
+            reference_cues = [
+                {"start": cue.start, "end": cue.end, "original": cue.original or ""}
+                for cue in cues
+            ]
+            if not any(cue["original"].strip() for cue in reference_cues):
+                raise HTTPException(400, "No hay texto de referencia en este fragmento")
+    payload = {"project_id": pid, **body.model_dump(exclude={"use_reference"}, exclude_none=True)}
+    result = native_request(
         "POST", "/compare-models", json=payload, timeout=(5, 7200)
     ).json()
+    if body.use_reference:
+        result["reference"] = reference_cues
+        for output in result.get("results", {}).values():
+            if "error" not in output:
+                output["metrics"] = compare_to_reference(
+                    reference_cues, output, body.segment_start, body.segment_start + 30
+                )
+    return result
 
 
 @app.get("/api/projects/{pid}/subtitle-preview")
@@ -1196,6 +1225,10 @@ def start_project(pid: str, body: StartRequest):
             item["index"] for item in reference(pid).get("audio_tracks", [])
         ]:
             raise HTTPException(400, "Pista de audio no encontrada")
+    if body.source == "asr" and body.asr_model.startswith("ollama:"):
+        available = native_request("GET", "/ollama/asr-models", timeout=(5, 60)).json()
+        if body.asr_model[7:] not in {item["name"] for item in available}:
+            raise HTTPException(400, "Modelo local de audio de Ollama no disponible")
     cues = []
     if body.source != "asr":
         result = native_request(
@@ -1791,6 +1824,11 @@ def compare_translation_range(
 @app.get("/api/ollama/models")
 def available_ollama_models():
     return native_request("GET", "/ollama/models", timeout=(5, 15)).json()
+
+
+@app.get("/api/ollama/asr-models")
+def available_ollama_asr_models():
+    return native_request("GET", "/ollama/asr-models", timeout=(5, 60)).json()
 
 
 @app.post("/api/projects/{pid}/cues/{cid}/compare-translations")

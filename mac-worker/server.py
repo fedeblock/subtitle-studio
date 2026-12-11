@@ -1,6 +1,7 @@
 import os
 import json
 import pathlib
+import re
 import urllib.request
 import asyncio
 import signal
@@ -12,6 +13,7 @@ import tempfile
 import anyio
 from contextlib import asynccontextmanager, suppress
 from model_runtime import ASRRuntime, MLXSession, WhisperSession, clear_metal
+from ollama_asr import OllamaSession, discover_models
 from model_catalog import catalog, model_entries, deletion_strategies, is_hub_repo
 from idle_lifecycle import IdleTracker, TrackActivity
 from fastapi import FastAPI, HTTPException, Query
@@ -53,6 +55,7 @@ async def lifespan(app):
         clear_metal,
         idle_seconds=IDLE_SECONDS,
         whisper_factory=WhisperSession,
+        ollama_factory=lambda name: OllamaSession(name, OLLAMA),
     )
 
     async def sweep():
@@ -118,7 +121,11 @@ class AudioTranscribeRequest(TranscribeRequest):
 class ChunkTranscribeRequest(AudioTranscribeRequest):
     segment_start: int = Field(ge=0)
     language: str | None = Field(default=None, min_length=1, max_length=64)
-    model: Literal["qwen", "whisper"] = "qwen"
+    model: str = Field(default="qwen", pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
+
+
+class CompareASRRequest(ChunkTranscribeRequest):
+    models: list[str] | None = Field(default=None, min_length=2, max_length=2)
 
 
 def project_folder(pid):
@@ -442,6 +449,17 @@ def transcribe_chunk(req: ChunkTranscribeRequest):
             item["index"] for item in reference.get("audio_tracks", [])
         ]:
             raise HTTPException(400, "Pista de audio no autorizada o inexistente")
+    if req.model.startswith("ollama:"):
+        try:
+            available = {
+                item["name"] for item in discover_asr_models(
+                    required_models={req.model[7:]}
+                )
+            }
+        except Exception as exc:
+            raise HTTPException(503, "No se pueden consultar los modelos de transcripción de Ollama") from exc
+        if req.model[7:] not in available:
+            raise HTTPException(400, "Modelo local de audio de Ollama no disponible")
     try:
         return app.state.asr.transcribe_chunk(
             source,
@@ -512,7 +530,7 @@ def delete_model(model: Literal["qwen", "whisper"]):
 
 
 @app.post("/compare-models")
-def compare_models(req: ChunkTranscribeRequest):
+def compare_models(req: CompareASRRequest):
     source = resolve_source(req.project_id)
     if req.audio_index is not None:
         reference = load_reference(project_folder(req.project_id))
@@ -520,12 +538,37 @@ def compare_models(req: ChunkTranscribeRequest):
             item["index"] for item in reference.get("audio_tracks", [])
         ]:
             raise HTTPException(400, "Pista de audio no autorizada o inexistente")
+    if req.models:
+        invalid = any(
+            len(model) > 220 or not re.fullmatch(
+                r"(?:qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)",
+                model,
+            )
+            for model in req.models
+        )
+        if len(set(req.models)) != 2 or invalid:
+            raise HTTPException(400, "Elige dos modelos distintos")
+        if any(model.startswith("ollama:") for model in req.models):
+            try:
+                required = {model[7:] for model in req.models if model.startswith("ollama:")}
+                available = {
+                    item["name"] for item in discover_asr_models(required_models=required)
+                }
+            except Exception as exc:
+                raise HTTPException(503, "No se pueden consultar los modelos de Ollama") from exc
+            if any(
+                model[7:] not in available
+                for model in req.models if model.startswith("ollama:")
+            ):
+                raise HTTPException(400, "Modelo local de audio de Ollama no disponible")
     try:
+        options = {"models": req.models} if req.models else {}
         results = app.state.asr.compare_chunk(
             source,
             req.segment_start,
             audio_index=req.audio_index,
             language=req.language,
+            **options,
         )
         return {"start": req.segment_start, "results": results}
     except Exception as exc:
@@ -613,6 +656,18 @@ def ollama_models():
         for item in data.get("models", [])
         if isinstance(item.get("name"), str)
     ]
+
+
+def discover_asr_models(*, required_models=None):
+    return discover_models(OLLAMA, required_models=required_models)
+
+
+@app.get("/ollama/asr-models")
+def list_ollama_asr_models():
+    try:
+        return discover_asr_models()
+    except Exception as exc:
+        raise HTTPException(503, "No se pueden consultar los modelos locales de audio de Ollama") from exc
 
 
 @app.get("/ollama/models")
