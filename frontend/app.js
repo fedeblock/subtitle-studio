@@ -1,3 +1,5 @@
+function isExternalModel(model) { return /^(openai|openrouter|elevenlabs):/.test(model || ''); }
+function confirmExternal(models, content) { const external = models.filter(isExternalModel); return !external.length || confirm(`Se enviará ${content} a ${external.join(', ')} por Internet. La operación puede generar costes y está sujeta a las condiciones del proveedor. ¿Continuar?`); }
 let projects = [],
   selected = null,
   detail = null,
@@ -28,6 +30,7 @@ let projects = [],
   syncProposal = null,
   syncUndo = null,
   syncRunning = false,
+  aviPreviewCleanup = null,
   viewedCues = [];
 const $ = (x) => document.getElementById(x),
   esc = (s) =>
@@ -129,6 +132,7 @@ async function select(pid) {
   }
   if ((dirty.size || pendingEdits()) && !(await settleEdits())) return;
   if (typeof closeAuxScreen === 'function') closeAuxScreen();
+  aviPreviewCleanup?.(); aviPreviewCleanup = null;
   cleanupAudioPreview();
   viewedCues = [];
   selected = pid;
@@ -299,7 +303,7 @@ function stagePanel(project, cues) {
     const editable = !viewingTrash && ['ready','failed','cancelled'].includes(project.state);
     const selectedLanguage = translationDraft?.pid === project.id ? translationDraft.language : project.translation_language_known ? project.target_language : "";
     const languageLabel = translationLanguages.find(([value]) => value === selectedLanguage)?.[1];
-    return `<button type="button" id="open-translation-dialog">Traducir subtítulos · ${pending} pendientes</button><dialog id="translation-dialog" class="preferences-dialog translation-dialog" aria-labelledby="translation-title"><div class="preferences-heading"><strong id="translation-title">Traducir subtítulos</strong><button id="close-translation-dialog" type="button" aria-label="Cerrar">✕</button></div><div class="translation-setup"><p class="tiny">${pending} pendientes · ${completed} traducidos</p><p>Idioma de destino: <strong id="translation-language-label">${esc(languageLabel || "sin seleccionar")}</strong></p>${editable ? `<div class="translation-fields"><label>Modelo de Ollama <select id="translation-model"><option value="">Consultando modelos…</option></select></label>${pending ? '<button id="translate-pending" class="primary" type="button">Traducir pendientes</button>' : '<span class="stage-ok">Todo traducido</span>'}</div><div id="translation-model-status" class="tiny" role="status"><span class="spinner" aria-hidden="true"></span> Consultando modelos…</div>${locked ? '<p class="tiny">El idioma está fijado porque ya hay traducciones; se mantendrá para las entradas pendientes.</p>' : existing ? '<p class="tiny">Indica el idioma de las traducciones existentes en la columna: cierra esta ventana, elígelo y vuelve para confirmarlo.</p><button id="confirm-translation-language" type="button">Confirmar idioma existente</button>' : '<p class="tiny">Para elegir o cambiar el idioma, cierra esta ventana y usa el título de la columna de traducción.</p>'}` : '<p>La operación se está procesando. Los segmentos disponibles siguen visibles.</p>'}</div></dialog>`;
+    return `<button type="button" id="open-translation-dialog">Traducir subtítulos · ${pending} pendientes</button><dialog id="translation-dialog" class="preferences-dialog translation-dialog" aria-labelledby="translation-title"><div class="preferences-heading"><strong id="translation-title">Traducir subtítulos</strong><button id="close-translation-dialog" type="button" aria-label="Cerrar">✕</button></div><div class="translation-setup"><p class="tiny">${pending} pendientes · ${completed} traducidos</p><p>Idioma de destino: <strong id="translation-language-label">${esc(languageLabel || "sin seleccionar")}</strong></p>${editable ? `<div class="translation-fields"><label>Modelo <select id="translation-model"><option value="">Consultando modelos…</option></select></label>${pending ? '<button id="translate-pending" class="primary" type="button">Traducir pendientes</button>' : '<span class="stage-ok">Todo traducido</span>'}</div><div id="translation-model-status" class="tiny" role="status"><span class="spinner" aria-hidden="true"></span> Consultando modelos…</div>${locked ? '<p class="tiny">El idioma está fijado porque ya hay traducciones; se mantendrá para las entradas pendientes.</p>' : existing ? '<p class="tiny">Indica el idioma de las traducciones existentes en la columna: cierra esta ventana, elígelo y vuelve para confirmarlo.</p><button id="confirm-translation-language" type="button">Confirmar idioma existente</button>' : '<p class="tiny">Para elegir o cambiar el idioma, cierra esta ventana y usa el título de la columna de traducción.</p>'}` : '<p>La operación se está procesando. Los segmentos disponibles siguen visibles.</p>'}</div></dialog>`;
   }
   return '';
 }
@@ -330,8 +334,9 @@ function renderWorkspace() {
     const tracks = p.audio_tracks || [];
     voiceWindow = null;
     voiceRequest++;
-    workspace.innerHTML = `<div id="voice-map" class="voice-map" aria-label="Mapa de audio"><span class="voice-empty">El mapa de audio aparecerá al cargar el vídeo.</span></div><div id="global-editor-bar" class="global-editor-bar" aria-label="Edición del proyecto"></div><div class="workspace-split"><div class="workspace-left player-frame"><div class="video-center"><div id="video-frame"><video id="video" class="player" controls preload="metadata" src="/api/projects/${p.id}/media"></video><div id="video-subtitles" class="video-subtitles" hidden></div></div></div><div class="overlay-options"><span>Sobre el vídeo</span><div class="overlay-segmented"><button type="button" id="overlay-original" aria-pressed="true">Original</button><button type="button" id="overlay-translated" aria-pressed="false">Traducción</button></div><button id="open-workspace-preferences" type="button">⚙ Audio y modelos</button></div><div id="workspace-controls"></div><div id="cue-inspector"></div><dialog id="workspace-preferences" class="preferences-dialog" aria-labelledby="preferences-title"><div class="preferences-heading"><strong id="preferences-title">Audio y modelos</strong><button id="close-workspace-preferences" type="button" aria-label="Cerrar">✕</button></div>${tracks.length ? `<details id="audio-controls" class="audio-details"><summary>Pista de audio</summary><div class="audio-options"><label>Audio del vídeo <select id="audio-track">${tracks.map(t => `<option value="${t.index}" ${t.index === p.audio_index ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select></label> <label>Volumen <input id="audio-volume" type="range" min="0" max="1" step="0.05" value="1"></label><audio id="player-audio" hidden preload="none"></audio><div id="audio-status" class="tiny" role="status"></div></div></details>` : ""}${modelControlsMarkup()}</dialog><div id="media-error" class="notice error" hidden></div></div><div id="project-content"></div></div>`;
+    workspace.innerHTML = `<div id="voice-map" class="voice-map" aria-label="Mapa de audio"><span class="voice-empty">El mapa de audio aparecerá al cargar el vídeo.</span></div><div id="global-editor-bar" class="global-editor-bar" aria-label="Edición del proyecto"></div><div class="workspace-split"><div class="workspace-left player-frame"><div class="video-center"><div id="video-frame"><video id="video" class="player" controls preload="metadata" ${p.preview_kind === "avi" || /\.avi$/i.test(p.name || "") ? "" : `src="/api/projects/${p.id}/media"`}></video><div id="video-subtitles" class="video-subtitles" hidden></div></div></div><div class="overlay-options"><span>Sobre el vídeo</span><div class="overlay-segmented"><button type="button" id="overlay-original" aria-pressed="true">Original</button><button type="button" id="overlay-translated" aria-pressed="false">Traducción</button></div><button id="open-workspace-preferences" type="button">⚙ Audio y modelos</button></div><div id="workspace-controls"></div><div id="cue-inspector"></div><dialog id="workspace-preferences" class="preferences-dialog" aria-labelledby="preferences-title"><div class="preferences-heading"><strong id="preferences-title">Audio y modelos</strong><button id="close-workspace-preferences" type="button" aria-label="Cerrar">✕</button></div>${tracks.length ? `<details id="audio-controls" class="audio-details"><summary>Pista de audio</summary><div class="audio-options"><label>Audio del vídeo <select id="audio-track">${tracks.map(t => `<option value="${t.index}" ${t.index === p.audio_index ? "selected" : ""}>${esc(t.label)}</option>`).join("")}</select></label> <label>Volumen <input id="audio-volume" type="range" min="0" max="1" step="0.05" value="1"></label><audio id="player-audio" hidden preload="none"></audio><div id="audio-status" class="tiny" role="status"></div></div></details>` : ""}${modelControlsMarkup()}</dialog><div id="media-error" class="notice error" hidden></div></div><div id="project-content"></div></div>`;
     workspace.dataset.projectId = p.id;
+    if (p.preview_kind === 'avi' || /\.avi$/i.test(p.name || '')) aviPreviewCleanup = configureAviPreview($('video'), p.id);
     for (const [id, track] of [['overlay-original','original'],['overlay-translated','translated']]) {
       $(id).onclick = () => {
         videoTextTrack = track;
@@ -460,7 +465,7 @@ function renderWorkspace() {
   if ($("start-project")) {
     $("start-project").onclick = () => startProject(p.id);
     if ($('find-ollama-asr')) $('find-ollama-asr').onclick = () => loadOllamaAsrModels(p.id);
-    if ((p.asr_model || DEFAULT_ASR_MODEL).startsWith('ollama:')) void loadOllamaAsrModels(p.id);
+    void loadOllamaAsrModels(p.id);
     $("subtitle-source").onchange = () => {
       updateDraftAction();
       return loadSubtitlePreview(p.id);
@@ -1114,7 +1119,7 @@ async function applySync(pid, cues, undo) {
 function editorToolbar(cues, project, readOnly = false) {
   const toolbar = readOnly
     ? project.state === 'transcribing' && !viewingTrash ? `<div class="editor-toolbar"><span class="tiny">Puedes traducir cada segmento mientras continúa la transcripción.</span></div>` : `<div class="notice">${viewingTrash ? "Restaura el proyecto para editarlo." : project.state === 'paused' ? "La tarea está pausada; puedes reanudarla o cancelarla." : "Segmentos visibles en modo lectura mientras se procesa; la edición se reactivará al terminar."}</div>`
-    : `<div class="editor-toolbar"><details id="project-operations" class="project-operations"><summary>⋯ Herramientas de subtítulos <span aria-hidden="true">▾</span></summary><div class="operations-menu"><button id="global-sync-open" type="button">Ajustar tiempos globalmente</button>${project.source_kind === 'reference' && project.audio_tracks?.length ? '<button id="sync-start">Sincronizar con audio</button>' : ''}${syncUndo?.pid === project.id ? '<button id="sync-undo">Deshacer sincronización</button>' : ''}<details id="improve-picker" class="improve-picker"><summary>Mejorar transcripción</summary><div class="improve-options"><label>Modelo de Ollama <select id="improve-model"><option value="">Elige un modelo</option></select></label><span id="improve-model-status" class="tiny" role="status"></span><button id="improve-text" type="button">Iniciar mejora</button></div></details>${cues.some((c) => c.proposal) ? `<button id="accept-proposals">Aceptar ${cues.filter(c => c.proposal).length} propuestas</button>` : ""}${currentStage !== 'translate' && cues.some((c) => (c.original || "").trim() && !(c.translated || "").trim()) ? '<button id="translate-pending">Configurar traducción</button>' : ""}${project.can_undo_improvement ? '<button id="undo-improvement">Revertir última mejora</button>' : ""}${typeof lastComparisonUndo !== 'undefined' && lastComparisonUndo?.pid === project.id ? '<button id="undo-comparison">Deshacer última operación</button>' : ''}${project.source_kind === "reference" ? '<button id="retranscribe">Volver a transcribir</button>' : ''}</div></details></div>`;
+    : `<div class="editor-toolbar"><details id="project-operations" class="project-operations"><summary>⋯ Herramientas de subtítulos <span aria-hidden="true">▾</span></summary><div class="operations-menu"><button id="global-sync-open" type="button">Ajustar tiempos globalmente</button>${project.source_kind === 'reference' && project.audio_tracks?.length ? '<button id="sync-start">Sincronizar con audio</button>' : ''}${syncUndo?.pid === project.id ? '<button id="sync-undo">Deshacer sincronización</button>' : ''}<details id="improve-picker" class="improve-picker"><summary>Mejorar transcripción</summary><div class="improve-options"><label>Modelo <select id="improve-model"><option value="">Elige un modelo</option></select></label><span id="improve-model-status" class="tiny" role="status"></span><button id="improve-text" type="button">Iniciar mejora</button></div></details>${cues.some((c) => c.proposal) ? `<button id="accept-proposals">Aceptar ${cues.filter(c => c.proposal).length} propuestas</button>` : ""}${currentStage !== 'translate' && cues.some((c) => (c.original || "").trim() && !(c.translated || "").trim()) ? '<button id="translate-pending">Configurar traducción</button>' : ""}${project.can_undo_improvement ? '<button id="undo-improvement">Revertir última mejora</button>' : ""}${typeof lastComparisonUndo !== 'undefined' && lastComparisonUndo?.pid === project.id ? '<button id="undo-comparison">Deshacer última operación</button>' : ''}${project.source_kind === "reference" ? '<button id="retranscribe">Volver a transcribir</button>' : ''}</div></details></div>`;
   return toolbar;
 }
 function editorTable(cues, project, readOnly = false) {
@@ -1124,7 +1129,7 @@ function editorTable(cues, project, readOnly = false) {
       const c = cueEditor?.get(item.id) || item;
       const canTranslate = !viewingTrash && (!readOnly || project.state === 'transcribing');
       const textReadOnly = readOnly && !(project.state === "transcribing" && !viewingTrash);
-      const menu = canTranslate ? `<button type="button" class="cue-translate-direct" title="Traducir al idioma de la columna; botón derecho para más opciones" aria-label="Traducir segmento ${i + 1}">→</button><details class="cue-translate"><summary title="Más opciones de traducción" aria-label="Más opciones del segmento ${i + 1}">⋮</summary><div class="cue-translate-menu"><label>Idioma de destino <select class="cue-language">${[["Spanish","Español"],["Romanian","Rumano"],["English","Inglés"],["Portuguese","Portugués"],["French","Francés"],["Italian","Italiano"],["German","Alemán"],["Dutch","Neerlandés"],["Japanese","Japonés"],["Chinese","Chino"]].map(([value,label])=>`<option value="${value}" ${value === (translationDraft?.pid === project.id && translationDraft.language || project.target_language || "Spanish") ? "selected" : ""}>${label}</option>`).join("")}</select></label><button type="button" data-direction="forward">Original → Traducción</button><button type="button" data-direction="backward">Original ← Traducción</button>${project.state === 'ready' ? '<button type="button" class="compare-range-button">Comparar traducción en este rango</button>' : ''}<details class="cue-model-comparison"><summary>Comparar modelos de Ollama</summary><div class="cue-comparison-body"><label>Dirección <select class="compare-direction"><option value="forward">Original → Traducción</option><option value="backward">Original ← Traducción</option></select></label><label>Modelo 1 <select class="compare-model"></select></label><label>Modelo 2 <select class="compare-model"></select></label><button type="button" class="compare-cue-button">Comparar</button><div class="cue-compare-results" role="status"></div></div></details></div></details>` : '';
+      const menu = canTranslate ? `<button type="button" class="cue-translate-direct" title="Traducir al idioma de la columna; botón derecho para más opciones" aria-label="Traducir segmento ${i + 1}">→</button><details class="cue-translate"><summary title="Más opciones de traducción" aria-label="Más opciones del segmento ${i + 1}">⋮</summary><div class="cue-translate-menu"><label>Idioma de destino <select class="cue-language">${[["Spanish","Español"],["Romanian","Rumano"],["English","Inglés"],["Portuguese","Portugués"],["French","Francés"],["Italian","Italiano"],["German","Alemán"],["Dutch","Neerlandés"],["Japanese","Japonés"],["Chinese","Chino"]].map(([value,label])=>`<option value="${value}" ${value === (translationDraft?.pid === project.id && translationDraft.language || project.target_language || "Spanish") ? "selected" : ""}>${label}</option>`).join("")}</select></label><button type="button" data-direction="forward">Original → Traducción</button><button type="button" data-direction="backward">Original ← Traducción</button>${project.state === 'ready' ? '<button type="button" class="compare-range-button">Comparar traducción en este rango</button>' : ''}<details class="cue-model-comparison"><summary>Comparar modelos</summary><div class="cue-comparison-body"><label>Dirección <select class="compare-direction"><option value="forward">Original → Traducción</option><option value="backward">Original ← Traducción</option></select></label><label>Modelo 1 <select class="compare-model"></select></label><label>Modelo 2 <select class="compare-model"></select></label><button type="button" class="compare-cue-button">Comparar</button><div class="cue-compare-results" role="status"></div></div></details></div></details>` : '';
       const flagLabels = {repeat:'repetición · Repite el segmento anterior o una frase', silence:'audio de baja energía · Comprueba si hay voz', low_confidence:'baja confianza · Revisa estas palabras', out_of_chunk:'fuera de tramo · Revisa los tiempos'};
       const warning = item.flag && !item.flag_resolved ? `<div class="cue-warning">⚠ ${esc(flagLabels[item.flag] || item.flag)} ${!readOnly ? '<button type="button" data-resolve-flag>Es correcto</button>' : ''}</div>` : '';
       const original = item.proposal && !readOnly ? `<div class="cue-proposal"><del>${esc(c.original)}</del><div>${esc(item.proposal)}</div><button type="button" data-proposal="accept">✓ Aceptar</button> <button type="button" data-proposal="reject">✕ Descartar</button></div>` : `<textarea class="original" data-field="original" ${textReadOnly ? "readonly" : ""} aria-label="Original ${i + 1}">${esc(c.original)}</textarea>`;
@@ -1241,20 +1246,20 @@ async function loadImprovementModels(pid) {
   if (!picker || !select || picker.dataset.loaded === '1') return;
   status.textContent = 'Consultando modelos…';
   try {
-    const models = await api('/api/ollama/models');
+    const models = await api('/api/text-models');
     if ($('improve-picker') !== picker || detail?.project.id !== pid) return;
     select.innerHTML = '<option value="">Elige un modelo</option>' + models.map(model => `<option value="${esc(model.name)}">${esc(model.name)}</option>`).join('');
-    status.textContent = models.length ? '' : 'No hay modelos instalados en Ollama.';
+    status.textContent = models.length ? '' : 'No hay modelos disponibles.';
     picker.dataset.loaded = '1';
   } catch (error) { if ($('improve-picker') === picker) status.textContent = error.message; }
 }
 async function improveText(pid) {
   if (busy || !(await settleEdits())) return;
   const model = $("improve-model")?.value;
-  if (!model) { alert('Elige un modelo de Ollama para la mejora.'); return; }
+  if (!model) { alert('Elige un modelo para la mejora.'); return; }
   if (
     !confirm(
-      `Ollama usará ${model} para revisar puntuación y mayúsculas del texto original. Se conservará una copia para revertir la mejora; las traducciones existentes no se modificarán. ¿Continuar?`,
+      `${isExternalModel(model) ? 'Se enviará el texto al proveedor externo y puede generar costes. ' : ''}Se usará ${model} para revisar puntuación y mayúsculas. Se conservará una copia para revertir la mejora. ¿Continuar?`,
     )
   )
     return;
@@ -1305,6 +1310,7 @@ async function startProject(pid) {
     alert('El modelo de Ollama seleccionado no está disponible. Busca modelos o elige otro.');
     return;
   }
+  if (source === 'asr' && !confirmExternal([$('asr-model')?.value], 'el audio seleccionado')) return;
   busy = true;
   $("start-project").disabled = true;
   try {
@@ -1348,17 +1354,19 @@ async function loadTranslationModels(pid) {
   const select = $('translation-model'), status = $('translation-model-status');
   if (!select || !status) return;
   try {
-    const models = await api('/api/ollama/models');
+    const models = await api('/api/text-models');
     if ($('translation-model') !== select || detail?.project.id !== pid) return;
     select.innerHTML = '<option value="">Elige un modelo</option>' + models.map(model=>`<option value="${esc(model.name)}">${esc(model.name)}</option>`).join('');
     if (translationDraft?.pid === pid && models.some(model=>model.name === translationDraft.model)) select.value = translationDraft.model;
-    status.textContent = models.length ? 'Se usará el modelo seleccionado en tu Mac.' : 'No hay modelos de Ollama disponibles. Descarga uno antes de traducir.';
+    const updateNotice = () => { status.textContent = isExternalModel(select.value) ? 'Servicio externo: se enviará texto a Internet y puede generar costes.' : models.length ? 'Modelo local. Los servicios externos se identifican por su proveedor.' : 'No hay modelos disponibles.'; };
+    select.addEventListener('change', updateNotice); updateNotice();
   } catch (error) { if ($('translation-model') === select) status.textContent = `No se pudieron consultar los modelos: ${error.message}`; }
 }
 async function translatePending(pid) {
   if (busy || !(await settleEdits())) return;
   const language = $('translation-language')?.value, model = $('translation-model')?.value;
-  if (!language || !model) { alert('Elige el idioma de destino y un modelo de Ollama.'); return; }
+  if (!language || !model) { alert('Elige el idioma de destino y un modelo.'); return; }
+  if (!confirmExternal([model], 'los subtítulos pendientes')) return;
   busy = true;
   try {
     await api(`/api/projects/${pid}/translate`, { method: "POST", headers:{'Content-Type':'application/json'}, body:JSON.stringify({target_language:language,model}) });
@@ -1401,6 +1409,8 @@ async function translateCue(pid, cid, direction, language) {
   const to = direction === 'forward' ? 'translated' : 'original';
   if (!current[from].trim()) { alert('El texto de origen está vacío.'); return; }
   if (current[to].trim() && !confirm('El texto de destino será reemplazado. Podrás deshacer el cambio. ¿Continuar?')) return;
+  const selectedModel = $('translation-model')?.value || (translationDraft?.pid === pid && translationDraft.model) || detail.project.translation_model;
+  if (!confirmExternal([selectedModel], 'el texto de este segmento')) return;
   busy = true;
   const operationStatus = document.querySelector(`.cue[data-cue="${cid}"] .cue-operation-status`);
   const stopElapsed = showElapsedStatus(operationStatus, 'Traduciendo');
@@ -1434,15 +1444,15 @@ async function loadCueComparison(cid) {
   if (!row) return;
   const panel = row.querySelector('.cue-model-comparison'), output = row.querySelector('.cue-compare-results');
   if (panel.dataset.loaded === '1') return;
-  output.innerHTML = '<span class="spinner" aria-hidden="true"></span> Consultando modelos de Ollama…';
+  output.innerHTML = '<span class="spinner" aria-hidden="true"></span> Consultando modelos…';
   try {
-    const models = await api('/api/ollama/models');
+    const models = await api('/api/text-models');
     if (!panel.isConnected) return;
     const selections = panel.querySelectorAll('.compare-model');
     selections.forEach((select, index) => {
       select.innerHTML = models.map((m, i) => `<option value="${esc(m.name)}" ${i === index ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
     });
-    output.textContent = models.length < 2 ? 'Se necesitan al menos dos modelos instalados en Ollama.' : 'Elige dos modelos y compara el mismo texto.';
+    output.textContent = models.length < 2 ? 'Se necesitan al menos dos modelos disponibles.' : 'Elige dos modelos y compara el mismo texto.';
     panel.dataset.loaded = '1';
   } catch (error) { output.textContent = error.message; }
 }
@@ -1457,6 +1467,7 @@ async function compareCueTranslations(pid, cid) {
   if (direction === 'forward' && detail.project.translation_language_known && detail.cues.some(cue => (cue.translated || '').trim()) && language !== detail.project.target_language) { output.textContent = 'Elige el idioma de destino del proyecto para no mezclar traducciones.'; return; }
   if (!current?.[from]?.trim()) { output.textContent = 'El texto de origen está vacío.'; return; }
   if (models.length !== 2 || !models[0] || !models[1] || models[0] === models[1]) { output.textContent = 'Elige dos modelos diferentes.'; return; }
+  if (!confirmExternal(models, 'el texto de este segmento')) return;
   busy = true;
   const stopElapsed = showElapsedStatus(output, 'Comparando traducciones');
   try {
@@ -1496,6 +1507,7 @@ async function resetWorkspace() {
   if (typeof comparisonSession !== 'undefined' && comparisonSession) { if (comparisonSession.running) return false; closeRangeComparison(); }
   if (typeof focusSession !== 'undefined' && focusSession && !(await closeFocusReview())) return false;
   if (busy || !(await settleEdits())) return false;
+  aviPreviewCleanup?.(); aviPreviewCleanup = null;
   cleanupAudioPreview();
   selected = null;
   if (typeof closeAuxScreen === 'function') closeAuxScreen();

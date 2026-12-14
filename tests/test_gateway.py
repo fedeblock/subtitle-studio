@@ -695,6 +695,8 @@ def test_sync_uses_selected_audio_without_writing_original(gateway, monkeypatch,
     pid = str(uuid.uuid4())
     monkeypatch.setattr(server, 'resolve_source', lambda value: source)
     monkeypatch.setattr(server, 'load_reference', lambda folder: {'audio_tracks': [{'index': 1}, {'index': 3}]})
+    detected = []
+    monkeypatch.setattr(server, 'create_voice_reference', lambda src, index, path: detected.append((src, index, path)), raising=False)
     seen = []
     def fake_run(args, **kwargs):
         seen.append(args)
@@ -707,5 +709,42 @@ def test_sync_uses_selected_audio_without_writing_original(gateway, monkeypatch,
     response = gateway.post('/files/sync-subtitles', headers={'X-Worker-Token': server.TOKEN}, json={'project_id': pid, 'audio_index': 3, 'srt': '1\n00:00:01,000 --> 00:00:02,000\nHola\n'})
     assert response.status_code == 200
     assert '00:00:02,000' in response.json()['srt']
-    assert seen[0][seen[0].index('--reference-stream') + 1] == '0:a:1'
+    assert detected[0][:2] == (source, 3)
+    assert seen[0][1].endswith('voice.npy')
+    assert '--no-fix-framerate' in seen[0]
     assert source.read_bytes() == b'original video'
+
+
+def test_sync_refuses_boundary_offset_instead_of_returning_bad_proposal(gateway, monkeypatch, tmp_path):
+    source = tmp_path / 'video.mp4'
+    source.write_bytes(b'original video')
+    monkeypatch.setattr(server, 'resolve_source', lambda value: source)
+    monkeypatch.setattr(server, 'load_reference', lambda folder: {'audio_tracks': [{'index': 1}]})
+    monkeypatch.setattr(server, 'create_voice_reference', lambda *args: None, raising=False)
+    def fake_run(args, **kwargs):
+        from pathlib import Path
+        from types import SimpleNamespace
+        Path(args[args.index('-o') + 1]).write_text('1\n00:01:01,000 --> 00:01:02,000\nHola\n')
+        return SimpleNamespace(returncode=0, stderr='')
+    monkeypatch.setattr(server.subprocess, 'run', fake_run)
+    response = gateway.post('/files/sync-subtitles', headers={'X-Worker-Token': server.TOKEN}, json={'project_id': str(uuid.uuid4()), 'audio_index': 1, 'srt': '1\n00:00:01,000 --> 00:00:02,000\nHola\n'})
+    assert response.status_code == 422
+    assert 'fiable' in response.json()['detail']
+
+
+def test_avi_preview_transcodes_only_requested_window(gateway, monkeypatch, tmp_path):
+    source = tmp_path / 'original.avi'
+    source.write_bytes(b'original')
+    monkeypatch.setattr(server, 'resolve_source', lambda value: source)
+    monkeypatch.setattr(server, 'media_duration', lambda value: 60)
+    seen = []
+    monkeypatch.setattr(server, 'preview_video_segment', lambda path, start, duration: seen.append((path, start, duration)) or b'fragmented-mp4', raising=False)
+    pid = str(uuid.uuid4())
+    headers = {'X-Worker-Token': server.TOKEN}
+    meta = gateway.get(f'/files/{pid}/preview-meta', headers=headers)
+    assert meta.status_code == 200 and meta.json()['duration'] == 60
+    result = gateway.get(f'/files/{pid}/preview-segment?start=20', headers=headers)
+    assert result.status_code == 200 and result.content == b'fragmented-mp4'
+    assert seen == [(source, 20, 10)]
+    assert gateway.get(f'/files/{pid}/preview-segment?start=60', headers=headers).status_code == 416
+    assert source.read_bytes() == b'original'

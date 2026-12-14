@@ -3,7 +3,7 @@
 [![npm](https://img.shields.io/npm/v/subtitle-studio?logo=npm&label=npm)](https://www.npmjs.com/package/subtitle-studio)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Status: MVP](https://img.shields.io/badge/status-MVP-orange)
-![100% local](https://img.shields.io/badge/processing-100%25%20local-2ea44f)
+![Local por defecto](https://img.shields.io/badge/processing-local%20por%20defecto-2ea44f)
 ![macOS Apple Silicon](https://img.shields.io/badge/macOS-Apple%20Silicon-000000?logo=apple&logoColor=white)
 ![Python 3.12](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white)
 ![Node 18.17+](https://img.shields.io/badge/node-%E2%89%A518.17-339933?logo=nodedotjs&logoColor=white)
@@ -27,7 +27,7 @@ npx subtitle-studio init mi-subtitle-studio
 cd mi-subtitle-studio
 ```
 
-El comando solo crea archivos en un directorio nuevo; no instala servicios ni descarga modelos. A continuación se requieren macOS con Apple Silicon y Docker, y se siguen los pasos de preparación de abajo. El funcionamiento, la reproducción y el procesamiento son locales.
+El comando solo crea archivos en un directorio nuevo; no instala servicios ni descarga modelos. A continuación se requieren macOS con Apple Silicon y Docker, y se siguen los pasos de preparación de abajo. La reproducción y el procesamiento son locales por defecto; los proveedores externos son opcionales.
 
 La versión publicada actualmente en npm puede ser anterior a este repositorio. Para probar las funciones de la versión preliminar, usa el código de GitHub y sigue los pasos desde el checkout.
 
@@ -67,7 +67,7 @@ Si Whisper devuelve marcas que exceden la duración del audio decodificado, se a
 
 Ante un error temporal de conexión o una respuesta temporal del servicio, el worker reintenta hasta tres veces la misma petición, esperando 2, 4 y 8 segundos entre intentos. Esto se aplica a la transcripción, la traducción y la mejora; los datos ya guardados se conservan. Los errores de configuración o solicitudes inválidas se muestran sin reintentos. Si se agotan, el proyecto queda en estado fallido y **Reintentar pendientes** permite continuarlo desde el último punto guardado.
 
-Al elegir transcribir se puede seleccionar **Qwen3-ASR 1.7B** o **Whisper large-v3**. Los modelos se descargan a la caché local de Hugging Face cuando se necesitan; Whisper ocupa aproximadamente 3,1 GB. En **Audio y modelos**, junto al reproductor, se pueden consultar el espacio y las rutas de los archivos detectados en el Mac, descargarlos o verificarlos y borrar el modelo elegido. Por defecto, la caché está en `~/.cache/huggingface/hub`; las variables de configuración de Hugging Face pueden cambiarla. La caché puede compartirse con otras aplicaciones: borrar un modelo también lo elimina para ellas, tras una confirmación. No se borran vídeos ni subtítulos. Los LLM usados para traducción y mejora se gestionan por separado mediante Ollama; la aplicación consulta los modelos que Ollama tiene disponibles.
+Al elegir transcribir se puede seleccionar **Qwen3-ASR 1.7B** o **Whisper large-v3**. Los modelos se descargan a la caché local de Hugging Face cuando se necesitan; Whisper ocupa aproximadamente 3,1 GB. En **Audio y modelos**, junto al reproductor, se pueden consultar el espacio y las rutas de los archivos detectados en el Mac, descargarlos o verificarlos y borrar el modelo elegido. Por defecto, la caché está en `~/.cache/huggingface/hub`; las variables de configuración de Hugging Face pueden cambiarla. La caché puede compartirse con otras aplicaciones: borrar un modelo también lo elimina para ellas, tras una confirmación. No se borran vídeos ni subtítulos. Por defecto, los LLM de traducción y mejora se gestionan mediante Ollama; también se pueden configurar proveedores externos en el gateway nativo.
 
 Las nuevas transcripciones y recetas de lotes usan por defecto `frozenlab/qwen3-asr:1.7b` de Ollama. Instálalo previamente con `ollama pull frozenlab/qwen3-asr:1.7b`; si no está disponible, el selector lo indica y permite elegir otro modelo, sin sustituirlo automáticamente por MLX. **Buscar modelos en Ollama** actualiza la lista. Se muestran modelos instalados que anuncian entrada de audio y generación de texto; esas capacidades no garantizan que estén especializados en transcribir ni que funcionen bien en todos los idiomas. La opción solo admite un servidor Ollama en loopback y excluye modelos remotos. El audio se procesa localmente por tramos, con la pista y el idioma seleccionados; no se copia el vídeo. La API de Ollama ofrece tiempos por fragmento, no alineación por palabra: las entradas pueden abarcar hasta 30 segundos y quedan marcadas para revisión. Qwen y Whisper con MLX siguen disponibles para obtener tiempos más detallados y descargan sus pesos si se eligen y faltan. La aplicación no descarga ni elimina modelos de Ollama automáticamente.
 
@@ -83,7 +83,7 @@ Al seleccionar una pista o archivo de subtítulos, su vista previa aparece debaj
 
 La flecha **→** entre los textos traduce ese segmento al idioma elegido en el encabezado de la columna. El botón **⋮**, o el botón derecho sobre la flecha, abre las opciones avanzadas, incluida la traducción inversa. El menú se cierra al hacer clic fuera o al desplazar la lista. Se puede usar durante la transcripción y en el editor; los cambios se guardan y se pueden deshacer durante la sesión. Si el campo de destino ya contiene texto, se pide confirmación antes de reemplazarlo. **Traducir pendientes** procesa en lote los segmentos sin traducción en el idioma elegido para el proyecto.
 
-En ese mismo menú, **Comparar modelos de Ollama** permite elegir dos modelos ya instalados y comparar sus traducciones del mismo segmento, dirección e idioma. Se ejecutan uno después del otro y los tiempos incluyen la carga. Los resultados no modifican el proyecto hasta pulsar **Usar este resultado**; esa elección se puede deshacer. La comparación no descarga modelos de Ollama.
+En ese mismo menú, **Comparar modelos** permite elegir dos modelos disponibles y comparar sus traducciones del mismo segmento, dirección e idioma. Se ejecutan uno después del otro y los tiempos incluyen la carga. Los resultados no modifican el proyecto hasta pulsar **Usar este resultado**; esa elección se puede deshacer. La comparación no descarga modelos de Ollama.
 
 Para comparar, sitúa el vídeo en un fragmento representativo, selecciona la pista de audio y, si lo deseas, el idioma; **Comparar 30 segundos** muestra las dos transcripciones y sus tiempos sin modificar el proyecto. La primera ejecución puede incluir la descarga y carga de los modelos, por lo que esos tiempos no son una medida aislada de velocidad. Compara también varios fragmentos y revisa manualmente el texto y los tiempos antes de elegir.
 
@@ -107,7 +107,7 @@ Para comparar, sitúa el vídeo en un fragmento representativo, selecciona la pi
 
 El gateway lee `.env` como datos mediante python-dotenv, sin ejecutarlo como shell. Variables exportadas en la terminal prevalecen; usa los mismos valores en ambas terminales. Un cambio en frontend/API requiere `docker compose up -d --build`.
 
-La acción opcional **Mejorar transcripción** permite elegir entre los modelos instalados en Ollama y pide al modelo corregir mayúsculas y puntuación del texto original sin cambiar los tiempos. El modelo elegido se usa en todos los lotes. Conserva una instantánea previa y ofrece **Revertir última mejora**; rechaza la reversión si sobrescribiría una edición posterior. Revisa las propuestas: un modelo puede cambiar palabras o sentido. Las traducciones existentes no se actualizan automáticamente. La operación usa el modelo local y puede tardar.
+La acción opcional **Mejorar transcripción** permite elegir entre los modelos instalados en Ollama y pide al modelo corregir mayúsculas y puntuación del texto original sin cambiar los tiempos. El modelo elegido se usa en todos los lotes. Conserva una instantánea previa y ofrece **Revertir última mejora**; rechaza la reversión si sobrescribiría una edición posterior. Revisa las propuestas: un modelo puede cambiar palabras o sentido. Las traducciones existentes no se actualizan automáticamente. La operación puede usar un modelo local o uno externo elegido explícitamente.
 
 ## Modelos bajo demanda y memoria
 
@@ -120,6 +120,29 @@ La acción opcional **Mejorar transcripción** permite elegir entre los modelos 
 Referencias: [API de sesión MLX](https://github.com/moona3k/mlx-qwen3-asr/blob/v0.4.4/mlx_qwen3_asr/session.py), [agrupación SRT](https://github.com/moona3k/mlx-qwen3-asr/blob/v0.4.4/mlx_qwen3_asr/writers.py), [Ollama keep_alive](https://docs.ollama.com/api/generate).
 
 ## Datos y límites
+
+
+### Proveedores externos opcionales
+
+Ollama sigue siendo la opción predeterminada. Se pueden usar **OpenAI** y **OpenRouter** para traducción y mejora, y **OpenAI**, **OpenRouter** y **ElevenLabs** para transcripción. ElevenLabs se usa aquí para voz, no como modelo de traducción de texto.
+
+Edita el `.env` ya existente en la raíz y añade solo las claves que necesites, sin comillas si no son necesarias:
+
+```dotenv
+OPENAI_API_KEY=tu_clave
+OPENROUTER_API_KEY=tu_clave
+ELEVENLABS_API_KEY=tu_clave
+```
+
+No compartas ni subas ese archivo: está excluido por `.gitignore`. Las claves se leen únicamente en el gateway nativo y no se devuelven al navegador ni se incorporan a las imágenes Docker. Tras cambiarlo, espera a que no haya tareas ni reproducción activas y reinicia el gateway nativo; con la instalación de launchd puedes ejecutar `launchctl kill SIGTERM gui/$(id -u)/com.subtitle-studio.gateway`. El socket lo volverá a iniciar bajo demanda. Si el gateway ya está detenido por inactividad, la próxima petición cargará el archivo.
+
+Los selectores muestran los modelos correspondientes solo cuando hay una clave configurada. Por defecto ofrecen `gpt-4o-mini` para texto en OpenAI y OpenRouter, `gpt-transcribe` para voz en OpenAI, `openai/whisper-large-v3` para voz en OpenRouter y `scribe_v3` en ElevenLabs. Para cambiar o añadir modelos, configura listas separadas por comas con `OPENAI_TEXT_MODELS`, `OPENROUTER_TEXT_MODELS`, `OPENAI_ASR_MODELS`, `OPENROUTER_ASR_MODELS` o `ELEVENLABS_ASR_MODELS`; consulta `.env.example`. Estas listas son configuración manual, no comprueban que tu cuenta tenga acceso o que el modelo siga disponible. El modelo de texto debe admitir chat y JSON. Las recetas de lotes siguen usando modelos locales.
+
+**Privacidad y coste:** al elegir un servicio externo y confirmar, se envían los fragmentos de audio necesarios para transcribir o los textos necesarios para traducir, mejorar o comparar. No se envía el archivo de vídeo completo. La operación puede tener coste y se rige por las condiciones del proveedor y su cuenta; OpenRouter puede encaminar la petición a terceros. Revisa las condiciones y precios antes de confirmar. Los reintentos tras un fallo de red podrían producir cargos adicionales si el proveedor procesó la petición.
+
+ElevenLabs puede devolver tiempos por palabra. OpenAI `gpt-transcribe` y la configuración predeterminada de OpenRouter pueden devolver solo texto: en ese caso se estiman los tiempos y se marcan para revisión, por lo que no se debe interpretar la sincronización como una alineación precisa. Los resultados dependen del modelo y necesitan revisión. No se han ejecutado llamadas de pago durante las pruebas automáticas.
+
+Referencias: [OpenAI: transcripción](https://developers.openai.com/api/docs/guides/speech-to-text), [OpenRouter: transcripción](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/), [ElevenLabs: transcripción](https://elevenlabs.io/docs/api-reference/speech-to-text/convert).
 
 ### Sincronizar subtítulos con el audio
 
@@ -141,7 +164,7 @@ El espacio de edición ajusta el tamaño del vídeo para mantener visibles la en
 
 ### Traducir un proyecto
 
-Elige una pista existente y pulsa **Abrir y revisar**, o transcribe el audio. Elige el idioma de destino junto al encabezado **traducción** y, en la etapa **Traducir**, selecciona un modelo que ya esté instalado en Ollama; después pulsa **Traducir pendientes**. Se conservan las traducciones existentes y solo se procesan entradas con texto original aún no traducidas. Puedes revisar y editar los resultados o traducir una línea desde su menú. El botón **Audio y modelos** abre los ajustes de pista de audio y modelos ASR; los modelos de traducción se eligen en la etapa Traducir.
+Elige una pista existente y pulsa **Abrir y revisar**, o transcribe el audio. Elige el idioma de destino junto al encabezado **traducción** y, en la etapa **Traducir**, selecciona un modelo disponible; después pulsa **Traducir pendientes**. Se conservan las traducciones existentes y solo se procesan entradas con texto original aún no traducidas. Puedes revisar y editar los resultados o traducir una línea desde su menú. El botón **Audio y modelos** abre los ajustes de pista de audio y modelos ASR; los modelos de traducción se eligen en la etapa Traducir.
 
 Para comparar un rango, abre **⋮** en una entrada y elige **Comparar traducción en este rango**. Se incluyen esa entrada, la anterior si existe y las siguientes, hasta ocho en total. Los dos modelos instalados traducen los mismos originales secuencialmente; el indicador muestra el tiempo transcurrido, que incluye la carga y la generación, sin estimar el tiempo restante. Revisa el original, las propuestas y la traducción actual, y selecciona las opciones que quieras aplicar. No se modifica nada hasta pulsar **Aplicar**.
 
@@ -175,7 +198,7 @@ bash scripts/test.sh
 .venv/bin/python scripts/smoke.py
 ```
 
-`/api/health` comprueba BD y Redis; no carga modelos ni implica que Ollama esté disponible. `/health` del gateway requiere el token y tampoco precarga modelos. La prueba smoke crea un proyecto Compose único, verifica fallo/reintento, procesamiento, edición, exportación, rangos de medios y reinicio de BD/Redis. Detiene sus contenedores al terminar y **conserva** los volúmenes y la carpeta temporal que imprime para revisión.
+`/api/health` comprueba BD y Redis; no carga modelos ni implica que Ollama esté disponible. `/health` del gateway requiere el token y tampoco precarga modelos. La prueba smoke crea un proyecto Compose único, verifica fallo/reintento, procesamiento, edición, exportación, rangos de medios y reinicio de BD/Redis. Al terminar guarda los registros en la carpeta temporal que imprime, retira sus contenedores y red y **conserva** los volúmenes y los datos. Con `STUDIO_SMOKE_KEEP_RUNNING=1` mantiene los contenedores para inspección.
 
 Flujo de originales y subtítulos asociados: [archivos locales](docs/LOCAL-FILES.md).
 

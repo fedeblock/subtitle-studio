@@ -10,7 +10,7 @@ import math
 from functools import lru_cache
 from pathlib import Path
 
-MEDIA_EXTENSIONS = {".mp4", ".mov", ".mkv", ".mp3", ".wav", ".m4a", ".webm", ".flac"}
+MEDIA_EXTENSIONS = {".mp4", ".mov", ".mkv", ".avi", ".mp3", ".wav", ".m4a", ".webm", ".flac"}
 TEXT_CODECS = {"subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text"}
 
 
@@ -180,6 +180,21 @@ def probe_media(path):
         check=True,
     )
     return json.loads(result.stdout)
+
+
+def preview_video_segment(source, start, duration=10):
+    """Convert a bounded AVI window to fragmented MP4 in memory for browsers."""
+    result = subprocess.run(
+        ["ffmpeg", "-nostdin", "-v", "error", "-ss", str(start), "-i", str(source),
+         "-t", str(duration), "-map", "0:v:0", "-an", "-vf", "scale=min(1280\\,iw):-2",
+         "-c:v", "libx264", "-preset", "ultrafast", "-profile:v", "baseline", "-level", "3.1",
+         "-pix_fmt", "yuv420p", "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+         "-f", "mp4", "pipe:1"],
+        capture_output=True, check=True, timeout=120,
+    )
+    if not result.stdout:
+        raise ValueError("El fragmento no contiene vídeo")
+    return result.stdout
 
 
 def discover_subtitles(source, probe=probe_media):

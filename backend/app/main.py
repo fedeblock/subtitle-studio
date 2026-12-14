@@ -41,7 +41,7 @@ from app.asr_comparison import compare_to_reference
 
 MAX_BYTES = 2 * 1024 * 1024 * 1024
 DEFAULT_ASR_MODEL = "ollama:frozenlab/qwen3-asr:1.7b"
-ALLOWED = {".mp4", ".mov", ".mkv", ".mp3", ".wav", ".m4a", ".webm", ".flac"}
+ALLOWED = {".mp4", ".mov", ".mkv", ".avi", ".mp3", ".wav", ".m4a", ".webm", ".flac"}
 
 
 @asynccontextmanager
@@ -128,6 +128,7 @@ def as_project(p, db=None):
         year=int(year.group(1)) if year and not episode else None,
         counts=counts,
         source_kind="reference" if p.filename == "source.json" else "copy",
+        preview_kind="avi" if pathlib.Path(info.get("path") or p.filename).suffix.lower() == ".avi" else None,
         subtitle_options=[
             {
                 k: v
@@ -228,7 +229,7 @@ def require_local_action(request: Request):
 class RecipeConfig(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     source_pref: Literal["recommended", "english", "asr"] = "recommended"
-    asr_model: str = Field(default=DEFAULT_ASR_MODEL, pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
+    asr_model: str = Field(default=DEFAULT_ASR_MODEL, pattern=r"^(qwen|whisper|(?:ollama|openai|openrouter|elevenlabs):[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
     asr_language: str | None = Field(default=None, max_length=64)
     target_language: Literal[
         "Spanish",
@@ -871,7 +872,7 @@ class StartRequest(BaseModel):
     action: Literal["translate", "edit"] = "translate"
     audio_index: int | None = Field(default=None, ge=0)
     asr_language: str | None = Field(default=None, min_length=1, max_length=64)
-    asr_model: str = Field(default=DEFAULT_ASR_MODEL, pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
+    asr_model: str = Field(default=DEFAULT_ASR_MODEL, pattern=r"^(qwen|whisper|(?:ollama|openai|openrouter|elevenlabs):[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
 
 
 @app.post("/api/projects/{pid}/retranscribe")
@@ -895,7 +896,7 @@ def retranscribe_project(pid: str, request: Request):
         folder = pathlib.Path(DATA) / new_id
         folder.mkdir(parents=True)
         info.update(prefer_asr=True, timing_warnings=[])
-        if not info.get("asr_model", "").startswith("ollama:"):
+        if not info.get("asr_model", "").startswith(("ollama:", "openai:", "openrouter:", "elevenlabs:")):
             info["asr_model"] = DEFAULT_ASR_MODEL
         (folder / "source.json").write_text(json.dumps(info, ensure_ascii=False))
         db.add(
@@ -1229,6 +1230,10 @@ def start_project(pid: str, body: StartRequest):
         available = native_request("GET", "/ollama/asr-models", timeout=(5, 60)).json()
         if body.asr_model[7:] not in {item["name"] for item in available}:
             raise HTTPException(400, "Modelo local de audio de Ollama no disponible")
+    if body.source == "asr" and body.asr_model.startswith(("openai:", "openrouter:", "elevenlabs:")):
+        available = native_request("GET", "/external-models/asr", timeout=(5, 15)).json()
+        if body.asr_model not in {item["name"] for item in available}:
+            raise HTTPException(400, "Modelo externo no configurado o clave ausente")
     cues = []
     if body.source != "asr":
         result = native_request(
@@ -1315,9 +1320,9 @@ def translate_pending(pid: str, body: ProjectTranslationRequest | None = None):
             previous_language = info.get("target_language")
             if previous_language and any((cue.translated or "").strip() for cue in cues) and body.target_language != previous_language:
                 raise HTTPException(409, "Ya hay traducciones en otro idioma. Conserva este idioma para no mezclar resultados.")
-            available = native_request("GET", "/ollama/models", timeout=(5, 15)).json()
+            available = native_request("GET", "/text-models", timeout=(5, 15)).json()
             if body.model not in {item.get("name") for item in available}:
-                raise HTTPException(400, "El modelo seleccionado no está instalado en Ollama")
+                raise HTTPException(400, "El modelo seleccionado no está disponible")
         save_workflow(
             pid,
             info.get("selected_source", "asr"),
@@ -1339,10 +1344,10 @@ class ImprovementRequest(BaseModel):
 @app.post("/api/projects/{pid}/improve")
 def improve_transcript(pid: str, body: ImprovementRequest | None = None):
     if body:
-        available = native_request("GET", "/ollama/models", timeout=(5, 15)).json()
+        available = native_request("GET", "/text-models", timeout=(5, 15)).json()
         if body.model not in {item.get("name") for item in available}:
             raise HTTPException(
-                400, "El modelo seleccionado no está instalado en Ollama"
+                400, "El modelo seleccionado no está disponible"
             )
     with SessionLocal() as db:
         project = db.scalar(select(Project).where(Project.id == pid).with_for_update())
@@ -1531,6 +1536,23 @@ def media(pid: str, request: Request):
         headers=headers,
         background=BackgroundTask(response.close),
     )
+
+
+@app.get("/api/projects/{pid}/preview-meta")
+def video_preview_meta(pid: str):
+    with SessionLocal() as db:
+        if not db.get(Project, pid):
+            raise HTTPException(404)
+    return native_request("GET", f"/files/{pid}/preview-meta").json()
+
+
+@app.get("/api/projects/{pid}/preview-segment")
+def video_preview_segment(pid: str, start: int = Query(ge=0, le=43200, multiple_of=10)):
+    with SessionLocal() as db:
+        if not db.get(Project, pid):
+            raise HTTPException(404)
+    response = native_request("GET", f"/files/{pid}/preview-segment", params={"start": start}, timeout=(5, 130))
+    return Response(content=response.content, media_type="video/mp4", headers={"Cache-Control": "no-store"})
 
 
 class CueFields(BaseModel):
@@ -1826,6 +1848,16 @@ def available_ollama_models():
     return native_request("GET", "/ollama/models", timeout=(5, 15)).json()
 
 
+@app.get("/api/text-models")
+def available_text_models():
+    return native_request("GET", "/text-models", timeout=(5, 15)).json()
+
+
+@app.get("/api/external-models/{kind}")
+def available_external_models(kind: Literal["text", "asr"]):
+    return native_request("GET", f"/external-models/{kind}", timeout=(5, 15)).json()
+
+
 @app.get("/api/ollama/asr-models")
 def available_ollama_asr_models():
     return native_request("GET", "/ollama/asr-models", timeout=(5, 60)).json()
@@ -1885,9 +1917,9 @@ def translate_cue(pid: str, cid: str, body: CueTranslation, request: Request):
                 raise HTTPException(409, "Ya hay traducciones en otro idioma; no se mezclarán idiomas en esta columna")
         payload = {"texts": [text], "target_language": body.target_language}
         if body.model:
-            available = native_request("GET", "/ollama/models", timeout=(5, 15)).json()
+            available = native_request("GET", "/text-models", timeout=(5, 15)).json()
             if body.model not in {item.get("name") for item in available}:
-                raise HTTPException(400, "El modelo seleccionado no está instalado en Ollama")
+                raise HTTPException(400, "El modelo seleccionado no está disponible")
         model = body.model or info.get("translation_model")
         if model:
             payload["model"] = model

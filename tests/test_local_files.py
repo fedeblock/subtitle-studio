@@ -18,6 +18,19 @@ def test_collect_multiple_videos_and_folder_preserves_sources(tmp_path):
     assert all(path.read_text() == "original" for path in (first, second, other))
 
 
+def test_avi_is_opened_by_reference_and_previewed_without_a_video_copy(tmp_path):
+    from local_files import collect_media_sources, preview_video_segment
+
+    source = tmp_path / 'sample.avi'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=320x240:rate=24', '-t', '2', '-c:v', 'mpeg4', str(source)], check=True)
+    original = source.read_bytes()
+    assert collect_media_sources([source]) == [source.resolve()]
+    payload = preview_video_segment(source, 0, 2)
+    assert b'ftyp' in payload[:32] and b'moof' in payload
+    assert source.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [source]
+
+
 def test_audio_envelope_is_measured_without_copying_source(tmp_path):
     from local_files import audio_envelope
 

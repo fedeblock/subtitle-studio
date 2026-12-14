@@ -2,12 +2,25 @@ const DEFAULT_ASR_MODEL = 'ollama:frozenlab/qwen3-asr:1.7b';
 function asrModelPicker(project) {
   const previous = project.asr_model || DEFAULT_ASR_MODEL;
   const ollama = previous.startsWith('ollama:');
-  return `<label>Modelo <select id="asr-model"><option value="qwen" ${previous === 'qwen' ? 'selected' : ''}>Qwen3-ASR 1.7B · MLX</option><option value="whisper" ${previous === 'whisper' ? 'selected' : ''}>Whisper large-v3 · MLX</option>${ollama ? `<option value="${esc(previous)}" selected data-unavailable="true">${esc(previous.slice(7))} · comprobando Ollama</option>` : ''}</select></label> <button type="button" id="find-ollama-asr">Buscar modelos en Ollama</button><p class="source-note" id="asr-ollama-status">Qwen y Whisper se descargan al primer uso. Ollama utiliza modelos de audio locales ya instalados.</p>`;
+  return `<label>Modelo <select id="asr-model"><option value="qwen" ${previous === 'qwen' ? 'selected' : ''}>Qwen3-ASR 1.7B · MLX</option><option value="whisper" ${previous === 'whisper' ? 'selected' : ''}>Whisper large-v3 · MLX</option>${ollama ? `<option value="${esc(previous)}" selected data-unavailable="true">${esc(previous.slice(7))} · comprobando Ollama</option>` : previous.includes(':') ? `<option value="${esc(previous)}" selected data-unavailable="true">${esc(previous)} · comprobando proveedor</option>` : ''}</select></label> <button type="button" id="find-ollama-asr">Buscar modelos en Ollama</button><p class="source-note" id="asr-ollama-status">Qwen y Whisper se descargan al primer uso. Ollama utiliza modelos de audio locales ya instalados.</p>`;
 }
 async function loadOllamaAsrModels(pid) {
   const select = $('asr-model'), status = $('asr-ollama-status');
   if (!select || !status) return;
-  status.textContent = 'Buscando modelos de audio en Ollama…';
+  status.textContent = 'Buscando modelos de audio…';
+  try {
+    const external = await api('/api/external-models/asr');
+    if ($('asr-model') !== select) return;
+    const prior = select.value;
+    for (const option of [...select.querySelectorAll('option')]) if (/^(openai|openrouter|elevenlabs):/.test(option.value)) option.remove();
+    for (const model of external) {
+      const option = document.createElement('option'); option.value = model.name; option.textContent = `${model.name} · externo (de pago)`;
+      if (option.value === prior) option.selected = true; select.appendChild(option);
+    }
+    if (/^(openai|openrouter|elevenlabs):/.test(prior) && !external.some(model => model.name === prior)) {
+      const option = document.createElement('option'); option.value = prior; option.textContent = `${prior} · clave o modelo no disponible`; option.dataset.unavailable = 'true'; option.selected = true; select.appendChild(option);
+    }
+  } catch (_) { /* Ollama remains usable if external catalog is unavailable. */ }
   try {
     const models = await api('/api/ollama/asr-models');
     if ($('asr-model') !== select || !detail || detail.project.id !== pid) return;
@@ -27,6 +40,10 @@ async function loadOllamaAsrModels(pid) {
     status.textContent = previous.startsWith('ollama:') && !models.some(model => `ollama:${model.name}` === previous) ? 'El modelo seleccionado no está disponible en Ollama. Instálalo o elige otro modelo y vuelve a buscar.' : 'Ollama: modelos locales con entrada de audio. Su compatibilidad y tiempos deben comprobarse. Los modelos MLX se descargan al elegirlos si faltan.';
   } catch (error) {
     if ($('asr-model') === select) status.textContent = 'No se puede consultar Ollama. Ábrelo y vuelve a buscar.';
+  }
+  if ($('asr-model') === select) {
+    const update = () => { if (/^(openai|openrouter|elevenlabs):/.test(select.value)) status.textContent = 'Servicio externo: se enviará audio a Internet y puede generar costes. Revisa las condiciones del proveedor.'; };
+    select.addEventListener('change', update); update();
   }
 }
 function groupSources(options, projectName = "") {

@@ -24,12 +24,12 @@ async function openRangeComparison(pid, cueId) {
   $('compare-all-b').onclick = () => chooseAllComparison(1);
   $('apply-range-comparison').onclick = applyRangeComparison;
   try {
-    const models = await api('/api/ollama/models');
+    const models = await api('/api/text-models');
     if (comparisonSession?.pid !== pid || $('compare-modal') !== modal) return;
     const names = models.map(model => model.name).filter(Boolean);
     for (const id of ['compare-model-a','compare-model-b']) $(id).innerHTML = names.map(name => `<option value="${esc(name)}">${esc(name)}</option>`).join('');
     if (names.length > 1) $('compare-model-b').value = names[1];
-    $('range-comparison-status').textContent = names.length < 2 ? 'Instala al menos dos modelos de Ollama para comparar.' : 'Elige dos modelos instalados.';
+    $('range-comparison-status').textContent = names.length < 2 ? 'Se necesitan al menos dos modelos disponibles.' : 'Elige dos modelos disponibles.';
     $('run-range-comparison').disabled = names.length < 2;
   } catch (error) { if ($('compare-modal') === modal) $('range-comparison-status').textContent = error.message; }
 }
@@ -43,6 +43,7 @@ async function runRangeComparison() {
   const models=[$('compare-model-a').value,$('compare-model-b').value];
   if (models[0] === models[1]) { $('range-comparison-status').textContent='Elige dos modelos diferentes.'; return; }
   session.running=true; $('run-range-comparison').disabled=true;
+  if (!confirmExternal(models, 'los subtítulos del rango')) { session.running=false; $('run-range-comparison').disabled=false; return; }
   const stopElapsed = showElapsedStatus($('range-comparison-status'), 'Comparando traducciones');
   try {
     session.result=await api(`/api/projects/${session.pid}/compare-translations`,{method:'POST',headers:{'Content-Type':'application/json','X-Studio-Local':'1'},body:JSON.stringify({cue_ids:session.cues.map(c=>c.id),direction:'forward',target_language:$('compare-range-language').value,models})});

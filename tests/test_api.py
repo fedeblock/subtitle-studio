@@ -649,7 +649,7 @@ def test_single_translation_uses_chosen_installed_model(client, queued, monkeypa
         db.commit()
     sent=[]
     def gateway(method,path,**kwargs):
-        if path=='/ollama/models':
+        if path=='/text-models':
             return SimpleNamespace(json=lambda:[{'name':'chosen'}])
         sent.append(kwargs['json'])
         return SimpleNamespace(json=lambda:{'texts':['Hola']})

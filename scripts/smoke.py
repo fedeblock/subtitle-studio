@@ -204,9 +204,10 @@ def main():
         if os.environ.get("STUDIO_SMOKE_KEEP_RUNNING") == "1":
             print(f"Containers retained for UI inspection: {project}", flush=True)
         else:
-            print(docker("stop"), flush=True)
+            (artifacts / "compose.log").write_text(docker("logs", "--no-color"))
+            print(docker("down", "--remove-orphans"), flush=True)
             print(
-                "Stopped only smoke containers. No volumes or data deleted.", flush=True
+                "Removed smoke containers and network; logs, volumes and data retained.", flush=True
             )
 
 
