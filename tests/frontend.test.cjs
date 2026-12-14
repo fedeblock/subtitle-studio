@@ -91,6 +91,14 @@ test('video overlay can switch between original and translated subtitles', () =>
   assert.equal(c.document.getElementById('video-subtitles').textContent, 'Hola');
 });
 
+test('AVI projects use the seekable on-demand preview instead of raw AVI', () => {
+  const c=domSetup();
+  c.configureAviPreview=(video,id)=>{c.previewId=id;};
+  evaluate(c, "detail={project:{id:'avi',name:'test.avi · nueva transcripción',preview_kind:'avi',state:'draft',source_kind:'reference',audio_tracks:[],subtitle_options:[]},cues:[]};selected='avi';renderWorkspace()");
+  assert.equal(c.previewId,'avi');
+  assert.equal(c.document.getElementById('video').getAttribute('src'),null);
+});
+
 test('voice map colors real amplitudes according to subtitle review state', () => {
   const c = domSetup();
   const html = evaluate(c, `voiceMapMarkup([0,0.25,0.5,1], 0, 4, [{id:'a',start:1,end:2,flag:'repeat',flag_resolved:false},{id:'b',start:2,end:3}], 1.5, null)`);
@@ -181,7 +189,7 @@ test('range comparison applies only selected translations after review', async (
   evaluate(c, `detail={project:{id:'p',name:'clip',state:'ready',source_kind:'reference',audio_tracks:[]},cues:[{id:'a',position:0,start:0,end:1,original:'Hello',translated:''},{id:'b',position:1,start:1,end:2,original:'World',translated:''}]};selected='p';renderWorkspace()`);
   c.api=async (url,options) => {
     calls.push({url,options});
-    if (url.endsWith('/ollama/models')) return [{name:'one'},{name:'two'}];
+    if (url.endsWith('/text-models')) return [{name:'one'},{name:'two'}];
     if (url.endsWith('/compare-translations')) return {cues:[{cue_id:'a',current:''},{cue_id:'b',current:''}],results:[{model:'one',texts:['Hola','Mundo']},{model:'two',texts:['Buenas','Mundo']}]};
     if (url.endsWith('/apply-comparison')) return {undo_id:'backup'};
     return [];
@@ -654,7 +662,7 @@ function editorSetup() {
 }
 test('improvement lists installed models and sends the selection', async () => {
   const c=editorSetup(), doc=c.document; let calls=[];
-  c.api=async (url,opts)=>{calls.push([url,opts]); if(url==='/api/ollama/models') return [{name:'one:latest'}, {name:'two:latest'}]; return {};};
+  c.api=async (url,opts)=>{calls.push([url,opts]); if(url==='/api/text-models') return [{name:'one:latest'}, {name:'two:latest'}]; return {};};
   c.select=async()=>{}; c.refresh=async()=>{};
   await evaluate(c, "loadImprovementModels('a')");
   const dropdown=doc.getElementById('improve-model');
@@ -690,7 +698,7 @@ test('reverse translation respects the selected language and confirms replacemen
 });
 test('model comparison proposes alternatives without changing the cue until chosen', async () => {
   const c=editorSetup(); let calls=[];
-  c.api=async (url,opts)=>{calls.push([url,opts]); if(url==='/api/ollama/models') return [{name:'a'},{name:'b'}]; if(url.endsWith('/compare-translations')) return {source:'Hello',results:[{model:'a',text:'Hola'},{model:'b',text:'Buenas'}]}; return {id:'c1',position:0,...JSON.parse(opts.body)};};
+  c.api=async (url,opts)=>{calls.push([url,opts]); if(url==='/api/text-models') return [{name:'a'},{name:'b'}]; if(url.endsWith('/compare-translations')) return {source:'Hello',results:[{model:'a',text:'Hola'},{model:'b',text:'Buenas'}]}; return {id:'c1',position:0,...JSON.parse(opts.body)};};
   await evaluate(c,"loadCueComparison('c1')");
   const row=c.document.querySelector('.cue');
   assert.equal(row.querySelectorAll('.compare-model option').length,4);
@@ -1311,7 +1319,7 @@ test('translation stage lets the user choose destination and model before starti
   const c = editorSetup(), doc = c.document, calls = [];
   c.api = async (url, opts) => {
     calls.push([url, opts]);
-    if (url === '/api/ollama/models') return [{name:'first:model'}, {name:'second:model'}];
+    if (url === '/api/text-models') return [{name:'first:model'}, {name:'second:model'}];
     if (url.endsWith('/translate')) return {id:'a'};
     return {project:{id:'a',name:'test',state:'queued'}, cues:[]};
   };
@@ -1410,7 +1418,7 @@ test('audio and transcription model options are grouped in preferences', () => {
 
 test('comparing translations shows an indeterminate loading indicator', async () => {
   const c=editorSetup(), wait=deferred();
-  c.api=async (url)=>url==='/api/ollama/models' ? [{name:'a'},{name:'b'}] : wait.promise;
+  c.api=async (url)=>url==='/api/text-models' ? [{name:'a'},{name:'b'}] : wait.promise;
   await evaluate(c,"loadCueComparison('c1')");
   const row=c.document.querySelector('.cue');
   row.querySelector('.compare-direction option[value="forward"]').setAttribute('selected','');
@@ -1422,4 +1430,26 @@ test('comparing translations shows an indeterminate loading indicator', async ()
   wait.resolve({source:'Hello',results:[{model:'a',text:'Hola'},{model:'b',text:'Buenas'}]});
   await running;
   assert.equal(row.querySelector('.cue-compare-results .spinner'),null);
+});
+
+test('external ASR requires explicit consent before sending audio', async () => {
+  const c=domSetup();
+  c.api=async url => url==='/api/external-models/asr' ? [{name:'elevenlabs:scribe_v3'}] : url==='/api/ollama/asr-models' ? [{name:'voice:latest'}] : [];
+  evaluate(c,"detail={project:{id:'a',name:'test',state:'draft',audio_tracks:[],subtitle_options:[]},cues:[]};selected='a';renderWorkspace()");
+  await evaluate(c,"loadOllamaAsrModels('a')");
+  const select=c.document.getElementById('asr-model');
+  select.querySelectorAll('option').forEach(item=>item.removeAttribute('selected'));
+  select.querySelector('option[value="elevenlabs:scribe_v3"]').setAttribute('selected','');
+  let question=''; c.confirm=message=>{question=message;return false;};
+  const calls=[]; c.api=async (...args)=>{calls.push(args);return {};};
+  await evaluate(c,"startProject('a')");
+  assert.match(question,/audio.*elevenlabs.*Internet.*costes/i);
+  assert.equal(calls.length,0);
+});
+
+test('external text confirmation identifies provider and cost', () => {
+  const c=domSetup(); let question=''; c.confirm=message=>{question=message;return false;};
+  assert.equal(evaluate(c,"confirmExternal(['openrouter:openai/gpt-4o-mini'], 'los subtítulos')"),false);
+  assert.match(question,/subtítulos.*openrouter.*Internet.*costes/i);
+  question=''; assert.equal(evaluate(c,"confirmExternal(['local-model'], 'los subtítulos')"),true); assert.equal(question,'');
 });

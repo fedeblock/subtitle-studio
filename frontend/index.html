@@ -645,7 +645,7 @@ body:not(.home-visible) #workspace { display:flex; flex-direction:column; }
       <button id="library-toggle" aria-label="Volver a la biblioteca">‹</button>
       <span class="brand">Subtitle <span>Studio</span></span>
       <div id="project-header"></div>
-      <span class="badge">● Local</span>
+      <span class="badge">● Archivos locales</span>
       <button class="primary" id="open-local">Abrir archivos o carpeta</button>
     </header>
     <main><div class="layout">
@@ -660,12 +660,13 @@ body:not(.home-visible) #workspace { display:flex; flex-direction:column; }
       <section class="work"><div id="library-home"></div><div id="aux-screen"></div><div id="workspace"><div class="empty">Abre un archivo local o selecciona un proyecto.</div></div></section>
     </div></main>
     <script src="/editor-state.js?v=cue-translate" defer></script>
-    <script src="/app.js?v=ollama-default" defer></script>
+    <script src="/avi-preview.js?v=1" defer></script>
+    <script src="/app.js?v=providers-1" defer></script>
     <script src="/library.js?v=task-controls" defer></script>
-    <script src="/sources.js?v=ollama-default" defer></script>
-    <script src="/model-ui.js?v=ollama-default" defer></script>
+    <script src="/sources.js?v=providers-1" defer></script>
+    <script src="/model-ui.js?v=providers-1" defer></script>
     <script src="/focus-review.js?v=1" defer></script>
-    <script src="/compare-range.js?v=1" defer></script>
+    <script src="/compare-range.js?v=providers-1" defer></script>
     <script src="/batch-ui.js?v=ollama-default" defer></script>
   </body>
 </html>

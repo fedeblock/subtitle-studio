@@ -33,6 +33,24 @@ def test_discovery_only_offers_local_audio_models():
         discover_models("https://ollama.com", Session())
 
 
+def test_text_model_discovery_excludes_embeddings_and_specialized_asr():
+    from ollama_asr import discover_text_models
+
+    class Session:
+        def get(self, url, **kwargs):
+            return Reply({"models": [{"name": name, "size": 1} for name in (
+                "text:latest", "embedding:latest", "frozenlab/qwen3-asr:1.7b",
+                "multimodal:latest", "remote:cloud", "alias:latest",
+            )]})
+
+        def post(self, url, json, **kwargs):
+            name = json["model"]
+            capabilities = ["embedding"] if name.startswith("embedding") else ["completion", "audio"] if name.startswith(("frozenlab", "multimodal")) else ["completion"]
+            return Reply({"capabilities": capabilities, "remote_host": "https://example.com" if name.startswith("alias") else "", "details": {"parent_model": "Qwen3-ASR-1.7B.gguf" if name.startswith("frozenlab") else ""}})
+
+    assert [item["name"] for item in discover_text_models("http://localhost:11434", Session())] == ["text:latest", "multimodal:latest"]
+
+
 def test_discovery_keeps_valid_models_when_other_inspections_fail(caplog):
     from ollama_asr import discover_models
 
@@ -122,6 +140,55 @@ def test_chunk_uses_selected_audio_language_and_marks_approximate_times(monkeypa
     wav = calls[0][1]["files"]["file"][1]
     with wave.open(io.BytesIO(wav)) as audio:
         assert audio.getframerate() == 16000 and audio.getnframes() == 16000
+
+
+def test_ollama_long_unaligned_text_becomes_readable_approximate_cues(monkeypatch):
+    from ollama_asr import OllamaSession
+    from app.subtitles import parse_srt
+    import local_files
+
+    text = "This blade has a dark past. It has shed much innocent blood. You are a fool for traveling alone. You are lucky to be alive."
+    monkeypatch.setattr(local_files, "decode_audio_chunk", lambda *args: b"\x00\x20" * (30 * 16000))
+    session = SimpleNamespace(post=lambda *a, **k: Reply({"text": text, "segments": [{"start": 0, "end": 30, "text": text}]}))
+    result = OllamaSession("audio:latest", "http://localhost:11434", session).transcribe_chunk("clip", 30)
+    cues = parse_srt(result["srt"])
+    assert len(cues) > 1
+    assert " ".join(cue["original"] for cue in cues) == text
+    assert all(30 <= cue["start"] < cue["end"] <= 60 and cue["end"] - cue["start"] <= 7.01 for cue in cues)
+    assert all(len(cue["original"]) <= 84 for cue in cues)
+    assert all(a["end"] <= b["start"] for a, b in zip(cues, cues[1:]))
+    assert result["estimated_timing"] is True
+
+
+def test_ollama_does_not_replace_a_real_partial_segment_with_chunk_times(monkeypatch):
+    from ollama_asr import OllamaSession
+    from app.subtitles import parse_srt
+    import local_files
+    monkeypatch.setattr(local_files, 'decode_audio_chunk', lambda *args: b'\x00\x20' * (30 * 16000))
+    session = SimpleNamespace(post=lambda *a, **k: Reply({'text':'A short phrase.', 'segments':[{'start':10,'end':19,'text':'A short phrase.'}]}))
+    result = OllamaSession('audio:latest','http://localhost:11434',session).transcribe_chunk('clip',0)
+    cues = parse_srt(result['srt'])
+    assert cues[0]['start'] == 10 and cues[-1]['end'] == 19
+
+
+def test_ollama_splits_long_cjk_transcript_without_losing_characters(monkeypatch):
+    from ollama_asr import OllamaSession
+    from app.subtitles import parse_srt
+    import local_files
+    text = '这是一个测试。我们正在检查字幕。这个视频没有空格。请保留所有文字。'
+    monkeypatch.setattr(local_files, 'decode_audio_chunk', lambda *args: b'\x00\x20' * (30 * 16000))
+    session = SimpleNamespace(post=lambda *a, **k: Reply({'text':text, 'segments':[{'start':0,'end':30,'text':text}]}))
+    cues = parse_srt(OllamaSession('audio:latest','http://localhost:11434',session).transcribe_chunk('clip',0)['srt'])
+    assert len(cues) > 1
+    assert ''.join(c['original'] for c in cues) == text
+    assert all(c['end'] - c['start'] <= 7.01 for c in cues)
+
+
+def test_approximate_segments_keep_decimal_numbers_intact():
+    from ollama_asr import estimate_subtitle_segments
+    text = 'The value is 3.14. It is an approximation.'
+    cues = estimate_subtitle_segments(text, b'\x00\x20' * 16000, 1)
+    assert ' '.join(c['text'] for c in cues) == text
 
 
 def test_empty_and_invalid_ollama_responses_do_not_lose_audio(monkeypatch):

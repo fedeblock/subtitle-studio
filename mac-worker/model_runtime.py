@@ -18,10 +18,12 @@ class ASRRuntime:
         clock=time.monotonic,
         whisper_factory=None,
         ollama_factory=None,
+        external_factory=None,
     ):
         self.factory = factory
         self.whisper_factory = whisper_factory
         self.ollama_factory = ollama_factory
+        self.external_factory = external_factory
         self.cleanup = cleanup
         self.idle_seconds = idle_seconds
         self.clock = clock
@@ -76,7 +78,7 @@ class ASRRuntime:
 
     def _transcribe_chunk(self, path, start, audio_index, language, model):
         try:
-            if model not in ("qwen", "whisper") and not model.startswith("ollama:"):
+            if model not in ("qwen", "whisper") and not model.startswith(("ollama:", "openai:", "openrouter:", "elevenlabs:")):
                 raise ValueError("Modelo no disponible")
             if self.session is not None and self.model_name != model:
                 self._unload()
@@ -85,10 +87,12 @@ class ASRRuntime:
                     factory = self.factory
                 elif model == "whisper":
                     factory = self.whisper_factory
-                else:
+                elif model.startswith("ollama:"):
                     factory = (
                         lambda: self.ollama_factory(model[7:])
                     ) if self.ollama_factory else None
+                else:
+                    factory = (lambda: self.external_factory(model)) if self.external_factory else None
                 if factory is None:
                     raise ValueError("Modelo no disponible")
                 self.session = factory()

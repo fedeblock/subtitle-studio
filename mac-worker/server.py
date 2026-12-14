@@ -13,8 +13,10 @@ import tempfile
 import anyio
 from contextlib import asynccontextmanager, suppress
 from model_runtime import ASRRuntime, MLXSession, WhisperSession, clear_metal
-from ollama_asr import OllamaSession, discover_models
+from ollama_asr import OllamaSession, discover_models, discover_text_models
+from external_providers import ExternalASRSession, catalog as external_catalog, complete as external_complete
 from model_catalog import catalog, model_entries, deletion_strategies, is_hub_repo
+from sync_audio import create_voice_reference, validate_sync_offset, recover_dense_sync
 from idle_lifecycle import IdleTracker, TrackActivity
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse, FileResponse, Response, StreamingResponse
@@ -29,6 +31,7 @@ from local_files import (
     audio_preview,
     audio_envelope,
     media_duration,
+    preview_video_segment,
     stream_audio,
     read_subtitle,
     MEDIA_EXTENSIONS,
@@ -56,6 +59,7 @@ async def lifespan(app):
         idle_seconds=IDLE_SECONDS,
         whisper_factory=WhisperSession,
         ollama_factory=lambda name: OllamaSession(name, OLLAMA),
+        external_factory=ExternalASRSession,
     )
 
     async def sweep():
@@ -121,7 +125,7 @@ class AudioTranscribeRequest(TranscribeRequest):
 class ChunkTranscribeRequest(AudioTranscribeRequest):
     segment_start: int = Field(ge=0)
     language: str | None = Field(default=None, min_length=1, max_length=64)
-    model: str = Field(default="qwen", pattern=r"^(qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
+    model: str = Field(default="qwen", pattern=r"^(qwen|whisper|(?:ollama|openai|openrouter|elevenlabs):[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)$", max_length=220)
 
 
 class CompareASRRequest(ChunkTranscribeRequest):
@@ -254,6 +258,31 @@ def local_media(pid: UUID):
     return FileResponse(resolve_source(pid))
 
 
+@app.get("/files/{pid}/preview-meta")
+def preview_meta(pid: UUID):
+    source = resolve_source(pid)
+    if source.suffix.lower() != ".avi":
+        raise HTTPException(400, "La previsualización por fragmentos es para AVI")
+    try:
+        return {"duration": media_duration(source), "segment_seconds": 10}
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, "No se pudo determinar la duración del vídeo") from exc
+
+
+@app.get("/files/{pid}/preview-segment")
+def preview_segment(pid: UUID, start: int = Query(ge=0, le=43200, multiple_of=10)):
+    source = resolve_source(pid)
+    if source.suffix.lower() != ".avi":
+        raise HTTPException(400, "La previsualización por fragmentos es para AVI")
+    try:
+        if start >= media_duration(source):
+            raise HTTPException(416, "El fragmento está fuera del vídeo")
+        return Response(preview_video_segment(source, start, 10), media_type="video/mp4",
+                        headers={"Cache-Control": "no-store"})
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise HTTPException(409, "No se pudo preparar el fragmento de vídeo") from exc
+
+
 @app.get("/files/{pid}/envelope")
 def envelope(
     pid: UUID,
@@ -337,21 +366,31 @@ def sync_subtitles(req: SyncSubtitlesRequest):
     tracks = reference.get("audio_tracks", [])
     if req.audio_index is None or req.audio_index not in [t["index"] for t in tracks]:
         raise HTTPException(400, "Elige una pista de audio disponible")
-    audio_ordinal = next(i for i, track in enumerate(tracks) if track["index"] == req.audio_index)
     executable = pathlib.Path(sys.executable).parent / "ffsubsync"
     try:
         with tempfile.TemporaryDirectory(prefix="subtitle-studio-sync-") as tmp:
             input_path = pathlib.Path(tmp) / "input.srt"
             output_path = pathlib.Path(tmp) / "output.srt"
+            voice_path = pathlib.Path(tmp) / "voice.npy"
             input_path.write_text(req.srt, encoding="utf-8")
+            create_voice_reference(source, req.audio_index, voice_path)
             result = subprocess.run(
-                [str(executable), str(source), "-i", str(input_path), "-o", str(output_path),
-                 "--reference-stream", f"0:a:{audio_ordinal}"],
+                [str(executable), str(voice_path), "-i", str(input_path), "-o", str(output_path),
+                 "--no-fix-framerate", "--max-offset-seconds", "60"],
                 capture_output=True, text=True, timeout=1800, check=False,
             )
             if result.returncode or not output_path.is_file():
                 raise HTTPException(422, "No se pudo sincronizar el subtítulo con esta pista de audio")
-            return {"srt": output_path.read_text(encoding="utf-8-sig")}
+            aligned = output_path.read_text(encoding="utf-8-sig")
+            try:
+                validate_sync_offset(req.srt, aligned)
+            except ValueError:
+                aligned = recover_dense_sync(req.srt, voice_path, pathlib.Path(tmp), executable)
+            return {"srt": aligned}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except subprocess.CalledProcessError as exc:
+        raise HTTPException(422, "No se pudo analizar la pista de audio") from exc
     except FileNotFoundError as exc:
         raise HTTPException(503, "ffsubsync no está instalado; ejecuta scripts/setup.sh") from exc
     except subprocess.TimeoutExpired as exc:
@@ -460,6 +499,8 @@ def transcribe_chunk(req: ChunkTranscribeRequest):
             raise HTTPException(503, "No se pueden consultar los modelos de transcripción de Ollama") from exc
         if req.model[7:] not in available:
             raise HTTPException(400, "Modelo local de audio de Ollama no disponible")
+    if req.model.startswith(("openai:", "openrouter:", "elevenlabs:")) and req.model not in {x["name"] for x in external_catalog("asr")}:
+        raise HTTPException(400, "Modelo externo no configurado o clave ausente")
     try:
         return app.state.asr.transcribe_chunk(
             source,
@@ -539,9 +580,12 @@ def compare_models(req: CompareASRRequest):
         ]:
             raise HTTPException(400, "Pista de audio no autorizada o inexistente")
     if req.models:
+        external = {item["name"] for item in external_catalog("asr")}
+        if any(model.startswith(("openai:", "openrouter:", "elevenlabs:")) and model not in external for model in req.models):
+            raise HTTPException(400, "Modelo externo no configurado o clave ausente")
         invalid = any(
             len(model) > 220 or not re.fullmatch(
-                r"(?:qwen|whisper|ollama:[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)",
+                r"(?:qwen|whisper|(?:ollama|openai|openrouter|elevenlabs):[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?)",
                 model,
             )
             for model in req.models
@@ -603,6 +647,14 @@ def model_subtitles(texts, context, instruction, model=None):
         + "\nEntradas: "
         + json.dumps(entries, ensure_ascii=False)
     )
+    if model and model.startswith(("openai:", "openrouter:")):
+        obj = external_complete(model, prompt)
+        if not isinstance(obj, dict) or set(obj) != set(entries):
+            raise ValueError("Invalid translation keys")
+        values = [obj[str(i + 1)] for i in range(len(entries))]
+        if not all(isinstance(value, str) for value in values):
+            raise ValueError("Invalid subtitle values")
+        return values
     payload = {
         "model": model or MODEL,
         "prompt": prompt,
@@ -649,13 +701,7 @@ def translation_instruction(target_language):
 
 
 def ollama_models():
-    with urllib.request.urlopen(OLLAMA + "/api/tags", timeout=10) as response:
-        data = json.load(response)
-    return [
-        {"name": item["name"], "size": item.get("size", 0)}
-        for item in data.get("models", [])
-        if isinstance(item.get("name"), str)
-    ]
+    return discover_text_models(OLLAMA)
 
 
 def discover_asr_models(*, required_models=None):
@@ -668,6 +714,27 @@ def list_ollama_asr_models():
         return discover_asr_models()
     except Exception as exc:
         raise HTTPException(503, "No se pueden consultar los modelos locales de audio de Ollama") from exc
+
+
+@app.get("/external-models/{kind}")
+def list_external_models(kind: Literal["text", "asr"]):
+    return external_catalog(kind)
+
+
+def all_text_models():
+    external = external_catalog("text")
+    try:
+        local = ollama_models()
+    except Exception as exc:
+        if not external:
+            raise HTTPException(503, "No se pueden consultar los modelos de Ollama y no hay proveedores externos configurados") from exc
+        local = []
+    return local + external
+
+
+@app.get("/text-models")
+def list_text_models():
+    return all_text_models()
 
 
 @app.get("/ollama/models")
@@ -719,7 +786,7 @@ def compare_translations_range(req: CompareTranslationRangeRequest):
     if any(not text.strip() or len(text) > 10000 for text in req.texts):
         raise HTTPException(422, "El rango contiene texto vacío o demasiado largo")
     try:
-        installed = {item["name"] for item in ollama_models()}
+        installed = {item["name"] for item in all_text_models()}
     except Exception as exc:
         raise HTTPException(
             503, "No se pueden consultar los modelos de Ollama"
@@ -758,7 +825,7 @@ def compare_translations_range(req: CompareTranslationRangeRequest):
 @app.post("/compare-translations")
 def compare_translations(req: CompareTranslationRequest):
     try:
-        installed = {item["name"] for item in ollama_models()}
+        installed = {item["name"] for item in all_text_models()}
     except Exception as exc:
         raise HTTPException(
             503, "No se pueden consultar los modelos de Ollama"
@@ -832,7 +899,7 @@ class ImprovementRequest(TranslateRequest):
 def improve(req: ImprovementRequest):
     if req.model:
         try:
-            installed = {item["name"] for item in ollama_models()}
+            installed = {item["name"] for item in all_text_models()}
         except Exception as exc:
             raise HTTPException(
                 503, "No se pueden consultar los modelos de Ollama"

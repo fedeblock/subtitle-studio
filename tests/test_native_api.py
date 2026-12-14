@@ -857,6 +857,18 @@ def test_new_asr_defaults_to_installed_ollama_model(client, monkeypatch):
     assert reference(pid)["asr_model"] == "ollama:frozenlab/qwen3-asr:1.7b"
 
 
+def test_avi_preview_kind_comes_from_source_reference_not_project_title(client):
+    pid = local_project()
+    path = Path(main.DATA) / pid / 'source.json'
+    info = json.loads(path.read_text())
+    info['path'] = '/selected/original.avi'
+    path.write_text(json.dumps(info))
+    with SessionLocal() as db:
+        db.get(Project, pid).name = 'original.avi · nueva transcripción'
+        db.commit()
+    assert client.get(f'/api/projects/{pid}').json()['project']['preview_kind'] == 'avi'
+
+
 def test_model_deletion_rejects_active_projects_and_requires_local_header(
     client, monkeypatch
 ):

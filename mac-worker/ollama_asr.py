@@ -30,7 +30,7 @@ def client():
     return session
 
 
-def discover_models(base, session=None, *, required_models=None):
+def _discover_models(base, session=None, *, required_models=None, text_only=False):
     base = local_url(base)
     session = session or client()
     required_models = set(required_models or ())
@@ -79,11 +79,69 @@ def discover_models(base, session=None, *, required_models=None):
         inspected += 1
         if details.get("remote_host") or details.get("remote_model") or metadata.get("remote_host"):
             continue
-        if "audio" in capabilities and "completion" in capabilities:
+        specialized_asr = bool(re.search(
+            r"(?:^|[/._-])(?:asr|whisper|parakeet|transcri(?:be|ption))(?:$|[/._:-])",
+            (name + "/" + str(metadata.get("parent_model", ""))).lower(),
+        ))
+        suitable = ("completion" in capabilities and not specialized_asr) if text_only else ("audio" in capabilities and "completion" in capabilities)
+        if suitable:
             models.append({"name": name, "size": size})
     if not inspected and last_error is not None:
         raise last_error
     return models
+
+
+def discover_models(base, session=None, *, required_models=None):
+    return _discover_models(base, session, required_models=required_models)
+
+
+def discover_text_models(base, session=None, *, required_models=None):
+    return _discover_models(base, session, required_models=required_models, text_only=True)
+
+
+def estimate_subtitle_segments(text, pcm, duration):
+    """Split coarse ASR text and distribute it over detected speech, approximately."""
+    parts = []
+    for sentence in re.split(r"(?<=[.!?…])\s+|(?<=[！？。])\s*", text.strip()):
+        current = ""
+        for word in sentence.split():
+            if len(word) > 84:
+                if current:
+                    parts.append(current)
+                    current = ""
+                parts.extend(word[i:i + 84] for i in range(0, len(word), 84))
+                continue
+            if current and len(current) + len(word) + 1 > 84:
+                parts.append(current)
+                current = word
+            else:
+                current = f"{current} {word}".strip()
+        if current:
+            parts.append(current)
+    if not parts:
+        return []
+
+    frame_bytes, frame_seconds = 960, 0.03
+    try:
+        import webrtcvad
+        vad = webrtcvad.Vad(3)
+        voiced = [i * frame_seconds for i in range(len(pcm) // frame_bytes)
+                  if vad.is_speech(pcm[i * frame_bytes:(i + 1) * frame_bytes], 16000)]
+    except ImportError:
+        voiced = []
+    if len(voiced) < len(parts) * 2:
+        voiced = [i * frame_seconds for i in range(max(1, int(duration / frame_seconds)))]
+    total = sum(len(part) for part in parts)
+    consumed = 0
+    segments = []
+    for part in parts:
+        begin_index = min(len(voiced) - 1, round(consumed / total * len(voiced)))
+        consumed += len(part)
+        end_index = min(len(voiced) - 1, max(begin_index, round(consumed / total * len(voiced)) - 1))
+        begin = max(0, min(duration - 0.001, voiced[begin_index]))
+        end = min(duration, begin + 7, max(begin + 0.001, voiced[end_index] + frame_seconds))
+        segments.append({"start": begin, "end": end, "text": part})
+    return segments
 
 
 class OllamaSession:
@@ -137,6 +195,16 @@ class OllamaSession:
             else segment
             for segment in result.get("segments", [])
         ]
+        duration = len(pcm) / 32000
+        segments = result["segments"]
+        if duration > 7 and len(segments) <= 1:
+            segment = segments[0] if segments and isinstance(segments[0], dict) else {}
+            begin, end = segment.get("start", 0), segment.get("end", duration)
+            if (isinstance(begin, (int, float)) and isinstance(end, (int, float))
+                    and end - begin > 7 and end - begin >= duration * 0.9):
+                text = segment.get("text") or result["text"]
+                if text.strip():
+                    result["segments"] = estimate_subtitle_segments(text, pcm, duration)
         payload = whisper_chunk_payload(result, start, len(pcm) / 32000)
         if payload["srt"]:
             payload["estimated_timing"] = True

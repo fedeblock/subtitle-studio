@@ -34,7 +34,10 @@ async function loadAsrComparisonModels() {
   const selects = [$('asr-compare-a'), $('asr-compare-b')];
   if (selects.some(select => !select)) return;
   try {
-    const models = await api('/api/ollama/asr-models');
+    const [localResult, externalResult] = await Promise.allSettled([api('/api/ollama/asr-models'), api('/api/external-models/asr')]);
+    const models = localResult.status === 'fulfilled' && Array.isArray(localResult.value) ? localResult.value : [];
+    const external = externalResult.status === 'fulfilled' && Array.isArray(externalResult.value) ? externalResult.value : [];
+    if (localResult.status === 'rejected' && externalResult.status === 'rejected') throw Error('No se pudieron consultar los modelos.');
     if ($('asr-compare-a') !== selects[0] || !Array.isArray(models)) return;
     for (const select of selects) {
       const current = select.value;
@@ -46,6 +49,8 @@ async function loadAsrComparisonModels() {
         if (option.value === current) option.selected = true;
         select.appendChild(option);
       }
+      for (const option of [...select.querySelectorAll('option')]) if (/^(openai|openrouter|elevenlabs):/.test(option.value)) option.remove();
+      for (const model of external) { const option = document.createElement('option'); option.value = model.name; option.textContent = `${model.name} · externo (de pago)`; if (model.name === current) option.selected = true; select.appendChild(option); }
       if (current.startsWith('ollama:') && !models.some(model => `ollama:${model.name}` === current)) {
         const option = document.createElement('option');
         option.value = current;
@@ -74,6 +79,7 @@ async function compareModels(pid) {
   }
   const models = selectors.map(select => select.value);
   if (models[0] === models[1]) { result.textContent = 'Elige dos modelos distintos.'; return; }
+  if (!confirmExternal(models, 'el fragmento de audio')) return;
   const use_reference = !!$('asr-reference')?.checked;
   busy = true; button.disabled = true;
   result.innerHTML = '<p role="status"><span class="spinner" aria-hidden="true"></span> Comparando el mismo fragmento… La carga inicial puede tardar; los modelos MLX ausentes se descargarán.</p>';
@@ -83,7 +89,7 @@ async function compareModels(pid) {
     const reference = output.reference?.length ? `<p class="tiny">Referencia elegida:</p><pre>${output.reference.map(cue => `${esc(time(cue.start))} → ${esc(time(cue.end))} ${esc(cue.original)}`).join('\n')}</pre>` : '';
     result.innerHTML = `<p class="tiny">Fragmento desde ${time(start)} · tiempo de ejecución incluye carga.</p>${reference}<div class="comparison">${models.map(id => {
       const item = output.results[id] || {error:'Sin resultado'};
-      const label = id === 'qwen' ? 'Qwen3-ASR · MLX' : id === 'whisper' ? 'Whisper large-v3 · MLX' : `${id.slice(7)} · Ollama`;
+      const label = id === 'qwen' ? 'Qwen3-ASR · MLX' : id === 'whisper' ? 'Whisper large-v3 · MLX' : id.startsWith('ollama:') ? `${id.slice(7)} · Ollama` : `${id} · externo`;
       const metrics = item.metrics;
       const scoring = metrics ? `<p class="tiny">Diferencias de palabras: ${metrics.word_error_rate === null ? 'no disponible' : `${Math.round(metrics.word_error_rate * 100)}%`} · Coincidencia de intervalos: ${metrics.speech_overlap_f1 === null ? 'no disponible' : `${Math.round(metrics.speech_overlap_f1 * 100)}%`}</p>` : '';
       return `<section><strong>${esc(label)}</strong><span class="tiny"> · ${esc(item.elapsed_seconds ?? '—')} s</span>${item.estimated_timing ? '<p class="tiny">Tiempos aproximados; no se puede medir su precisión.</p>' : ''}${scoring}<pre>${esc(item.error ? `Error: ${item.error}` : item.srt || 'No se detectó voz.')}</pre></section>`;
