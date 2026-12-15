@@ -167,8 +167,6 @@ test('export menu checks translations and unresolved review before saving', asyn
   evaluate(c, `detail={project:{id:'p',name:'clip',state:'ready',source_kind:'reference',audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hola',translated:'',flag:'repeat',flag_resolved:false}]};selected='p';renderWorkspace()`);
   c.document.getElementById('export-toggle').click();
   assert.equal(c.document.getElementById('export-menu').hidden,false);
-  c.document.getElementById('language').value='es';
-  c.document.getElementById('language').onchange();
   assert.match(c.document.getElementById('export-checks').textContent,/1 sin traducir/);
   assert.match(c.document.getElementById('export-checks').textContent,/1 dudosos sin revisar/);
   await c.document.getElementById('export-show-untranslated').onclick();
@@ -178,10 +176,57 @@ test('export menu checks translations and unresolved review before saving', asyn
 
 test('export uses the project target language rather than labeling every translation Spanish', () => {
   const c=domSetup();
-  evaluate(c, `detail={project:{id:'p',name:'clip',state:'ready',source_kind:'reference',target_language:'Romanian',audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hello',translated:'Bună'}]};selected='p';renderWorkspace()`);
-  const option=c.document.querySelector('#language option[value="ro"]');
+  evaluate(c, `detail={project:{id:'p',name:'clip',state:'ready',source_kind:'reference',target_language:'Romanian',translation_language_known:true,audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hello',translated:'Bună'}]};selected='p';renderWorkspace()`);
+  const option=c.document.querySelector('#export-translation-language option[value="ro"]');
   assert.ok(option);
   assert.match(option.textContent,/Rumano/);
+  assert.equal(c.document.getElementById('export-translation-language').value,'ro');
+});
+
+test('export offers original and translation together and shows actual saved filenames', async () => {
+  const c=domSetup(),doc=c.document,calls=[];
+  evaluate(c, `detail={project:{id:'p',name:'Movie.mp4',source_basename:'Movie.mp4',state:'ready',source_kind:'reference',source_language:'English',target_language:'Spanish',translation_language_known:true,audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hello',translated:'Hola'}]};selected='p';renderWorkspace()`);
+  c.api=async (url,options)=>{calls.push({url,options});return {results:[{track:'original',filename:'Movie.en.srt',path:'/films/Movie.en.srt'},{track:'translation',filename:'Movie.es (1).srt',path:'/films/Movie.es (1).srt'}]}};
+  doc.getElementById('export-toggle').click();
+  assert.ok(doc.getElementById('export-original').checked);
+  assert.ok(doc.getElementById('export-translation').checked);
+  assert.match(doc.getElementById('export-preview').textContent,/Movie\.en\.srt/);
+  assert.match(doc.getElementById('export-preview').textContent,/Movie\.es\.srt/);
+  await doc.getElementById('export').onclick();
+  const body=JSON.parse(calls.find(x=>x.url.endsWith('/export/local-tracks')).options.body);
+  assert.deepEqual(body.tracks,[{track:'original',language:'en'},{track:'translation',language:'es'}]);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.en\.srt/);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.es \(1\)\.srt/);
+  assert.match(doc.getElementById('export-result').textContent,/\/films/);
+});
+
+test('export does not invent an unknown translation language and explains partial results', () => {
+  const c=domSetup(),doc=c.document;
+  evaluate(c, `detail={project:{id:'p',name:'Movie.mp4',state:'ready',source_kind:'reference',audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hi',translated:'Hola'},{id:'b',position:1,start:2,end:3,original:'Bye',translated:''}]};selected='p';renderWorkspace()`);
+  doc.getElementById('export-toggle').click();
+  assert.equal(doc.getElementById('export-translation-language').value,'');
+  assert.match(doc.getElementById('export-checks').textContent,/1 sin traducir/);
+  assert.equal(doc.getElementById('export').disabled,true);
+});
+
+test('a partial export retains the receipt and retries only the failed track', async () => {
+  const c=domSetup(),doc=c.document,calls=[];
+  evaluate(c, `detail={project:{id:'p',name:'Movie.mp4',state:'ready',source_kind:'reference',source_language:'English',target_language:'Spanish',translation_language_known:true,audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hello',translated:'Hola'}]};selected='p';renderWorkspace()`);
+  c.api=async (url,options)=>{
+    calls.push(JSON.parse(options.body));
+    if(calls.length===1)return {results:[{track:'original',filename:'Movie.en.srt',path:'/films/Movie.en.srt'},{track:'translation',error:'Permiso denegado'}]};
+    return {results:[{track:'translation',filename:'Movie.es.srt',path:'/films/Movie.es.srt'}]};
+  };
+  doc.getElementById('export-toggle').click();
+  await doc.getElementById('export').onclick();
+  assert.equal(doc.getElementById('export-original').checked,false);
+  assert.equal(doc.getElementById('export-translation').checked,true);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.en\.srt/);
+  assert.match(doc.getElementById('export-result').textContent,/Permiso denegado/);
+  await doc.getElementById('export').onclick();
+  assert.deepEqual(calls[1].tracks,[{track:'translation',language:'es'}]);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.en\.srt/);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.es\.srt/);
 });
 
 test('range comparison applies only selected translations after review', async () => {
@@ -246,7 +291,7 @@ test('improvement proposals require explicit acceptance in the editor', () => {
   assert.ok(c.document.querySelector('[data-proposal="accept"]'));
   assert.ok(c.document.querySelector('[data-proposal="reject"]'));
   assert.ok(c.document.getElementById('accept-proposals'));
-  assert.ok(c.document.querySelector('#language option[value="bilingual"]'));
+  assert.ok(c.document.getElementById('export-bilingual'));
 });
 
 test('completed transcription chunks allow text edits while later chunks run', () => {
@@ -376,8 +421,8 @@ test("workspace modes preserve editing and lock active or trashed projects", () 
   assert.equal(evaluate(c,"workspaceMode({state:'ready',action:'view'},[{id:'1'}],false)"),'editable');
   assert.equal(evaluate(c,"workspaceMode({state:'translating'},[{id:'1'}],false)"),'locked');
   assert.equal(evaluate(c,"workspaceMode({state:'ready'},[{id:'1'}],true)"),'locked');
-  assert.equal(evaluate(c,"defaultExportLanguage([{translated:''}])"),'original');
-  assert.equal(evaluate(c,"defaultExportLanguage([{translated:'hola'}])"),'es');
+  assert.equal(evaluate(c,"initialExportState({},[{original:'Hi',translated:''}]).original"),true);
+  assert.equal(evaluate(c,"initialExportState({},[{original:'Hi',translated:'hola'}]).translation"),true);
 });
 test('task feedback reports real saved progress and avoids invented percentages', () => {
   const c=domSetup(), doc=c.document;

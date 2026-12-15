@@ -25,8 +25,7 @@ let projects = [],
   editorSearch = "",
   translationDraft = null,
   exportOpen = false,
-  exportLanguage = null,
-  exportFormat = "srt",
+  exportState = null,
   syncProposal = null,
   syncUndo = null,
   syncRunning = false,
@@ -91,7 +90,7 @@ async function refresh() {
       else persistRoute("library");
     }
     if (typeof auxRoute !== 'undefined' && auxRoute === 'queue' && typeof refreshBatchQueue === 'function') void refreshBatchQueue();
-    if (selected && !$('translation-dialog')?.open && !$('global-sync-dialog')?.open && !syncProposal && !document.querySelector?.('.cue-translate[open]') && !document.querySelector?.('.external-model-picker[open]') && !busy && !pendingEdits() && dirty.size === 0 && (typeof focusSession === 'undefined' || !focusSession)) {
+    if (selected && !exportOpen && !$('translation-dialog')?.open && !$('global-sync-dialog')?.open && !syncProposal && !document.querySelector?.('.cue-translate[open]') && !document.querySelector?.('.external-model-picker[open]') && !busy && !pendingEdits() && dirty.size === 0 && (typeof focusSession === 'undefined' || !focusSession)) {
       const pid = selected,
         revision = selectionRevision,
         edits = editRevision;
@@ -312,28 +311,54 @@ function translationHeader(project, readOnly) {
   const destination = translationDraft?.pid === project.id ? translationDraft.language : initialTranslationLanguage(project, detail?.cues || []);
   return `traducción <select id="translation-language" aria-label="Idioma de destino" ${locked ? 'disabled title="Idioma fijado por las traducciones existentes"' : ''}>${languageOptions(destination)}</select>`;
 }
-function defaultExportLanguage(cues, project = {}) {
-  return cues.some(c => (c.translated || "").trim()) ? translationLanguage(project)[0] : "original";
+const exportLanguages = [['en','Inglés'],['es','Español'],['pt','Portugués'],['ro','Rumano'],['fr','Francés'],['it','Italiano'],['de','Alemán'],['nl','Neerlandés'],['ja','Japonés'],['zh','Chino']];
+function exportLanguageCode(value) {
+  const codes = {english:'en',eng:'en',spanish:'es',spa:'es',portuguese:'pt',por:'pt',romanian:'ro',ron:'ro',rum:'ro',french:'fr',fra:'fr',fre:'fr',italian:'it',ita:'it',german:'de',deu:'de',ger:'de',dutch:'nl',nld:'nl',japanese:'ja',jpn:'ja',chinese:'zh',zho:'zh'};
+  const key = String(value || '').toLowerCase();
+  return exportLanguages.some(([code]) => code === key) ? key : codes[key] || '';
 }
-
-
+function initialExportState(project, cues) {
+  return {original:cues.some(c => (c.original || '').trim()), translation:cues.some(c => (c.translated || '').trim()), bilingual:false, originalLanguage:exportLanguageCode(project.source_language) || 'original', translationLanguage:project.translation_language_known ? exportLanguageCode(project.target_language) : '', format:'srt', results:[]};
+}
+function exportOptions(selected, allowUnknown) {
+  return `${allowUnknown ? `<option value="original" ${selected==='original'?'selected':''}>Sin identificar</option>` : `<option value="" ${!selected?'selected':''}>Elige el idioma…</option>`}${exportLanguages.map(([code,label])=>`<option value="${code}" ${code===selected?'selected':''}>${label}</option>`).join('')}`;
+}
+function exportMenuMarkup(project, cues) {
+  const originalCount = cues.filter(c => (c.original || '').trim()).length, translatedCount = cues.filter(c => (c.translated || '').trim()).length;
+  const local = project.source_kind === 'reference';
+  return `<div id="export-menu" class="export-menu" ${exportOpen ? '' : 'hidden'}><strong>Guardar subtítulos</strong><p class="tiny">${local ? `Destino: ${esc(project.source_directory || 'misma carpeta del vídeo')}` : 'Destino: descargas del navegador'}</p><div id="export-checks"></div><div class="export-track"><label><input id="export-original" type="checkbox" ${exportState.original?'checked':''} ${!originalCount?'disabled':''}> <strong>Original o transcripción</strong> · ${originalCount} segmentos</label><label>Idioma del original <select id="export-original-language">${exportOptions(exportState.originalLanguage,true)}</select></label></div><div class="export-track"><label><input id="export-translation" type="checkbox" ${exportState.translation?'checked':''} ${!translatedCount?'disabled':''}> <strong>Traducción</strong> · ${translatedCount} de ${originalCount} segmentos</label><label>Idioma de la traducción <select id="export-translation-language" ${project.translation_language_known?'disabled':''}>${exportOptions(exportState.translationLanguage,false)}</select></label></div><details class="export-more"><summary>Más opciones</summary><label><input id="export-bilingual" type="checkbox" ${exportState.bilingual?'checked':''} ${!originalCount?'disabled':''}> Bilingüe: original y traducción en un archivo</label><button id="download-bilingual" type="button" ${!originalCount?'disabled':''}>Descargar bilingüe</button></details><label class="export-format">Formato <select id="format"><option value="srt" ${exportState.format==='srt'?'selected':''}>SRT</option><option value="vtt" ${exportState.format==='vtt'?'selected':''}>VTT</option></select></label><div id="export-preview" class="export-preview"></div><p class="tiny">Si el nombre ya existe, se añade un número; no se sobrescribe.</p>${local ? '<button id="export" class="primary" type="button">Guardar seleccionados junto al vídeo</button>' : ''}<div class="export-downloads"><button id="download-original" type="button" ${!originalCount?'disabled':''}>Descargar original</button><button id="download-translation" type="button" ${!translatedCount?'disabled':''}>Descargar traducción</button></div><div id="export-result" role="status" aria-live="polite"></div></div>`;
+}
 function renderExportChecks(cues) {
   const container = $('export-checks');
   if (!container) return;
   const valid = cues.filter(c => Number.isFinite(c.start) && Number.isFinite(c.end) && c.start >= 0 && c.end > c.start).length;
-  const missing = cues.filter(c => !(c.translated || '').trim()).length;
+  const missing = cues.filter(c => (c.original || '').trim() && !(c.translated || '').trim()).length;
   const suspicious = cues.filter(c => c.flag && !c.flag_resolved).length;
-  container.innerHTML = `<p class="${valid === cues.length ? 'stage-ok' : 'stage-warning'}">${valid === cues.length ? '✓' : '⚠'} ${valid} de ${cues.length} segmentos con tiempos válidos</p>${exportLanguage === 'original' ? '' : missing ? `<p class="stage-warning">⚠ ${missing} sin traducir <button id="export-show-untranslated" type="button">ver</button></p>` : '<p class="stage-ok">✓ Todo traducido</p>'}${suspicious ? `<p class="stage-warning">⚠ ${suspicious} dudosos sin revisar <button id="export-show-suspicious" type="button">revisar</button></p>` : '<p class="stage-ok">✓ Sin dudosos pendientes</p>'}`;
+  container.innerHTML = `<p class="${valid === cues.length ? 'stage-ok' : 'stage-warning'}">${valid === cues.length ? '✓' : '⚠'} ${valid} de ${cues.length} segmentos con tiempos válidos${valid === cues.length ? '' : '; corrígelos antes de guardar'}</p>${missing ? `<p class="stage-warning">⚠ ${missing} sin traducir${exportState.translation ? '; se omitirán de la traducción' : ''}. <button id="export-show-untranslated" type="button">Ver</button></p>` : ''}${suspicious ? `<p class="stage-warning">⚠ ${suspicious} dudosos sin revisar <button id="export-show-suspicious" type="button">Revisar</button></p>` : ''}`;
   for (const [id,filter] of [['export-show-untranslated','untr'],['export-show-suspicious','sus']]) {
     const button=$(id);
     if (button) button.onclick = async () => { if (!(await settleEdits())) return; exportOpen=false; cueFilter=filter; if (filter === 'sus') currentStage='review'; renderWorkspace(); };
   }
 }
-function showExportToast(message) {
-  let toast = $('export-toast');
-  if (!toast) { toast = document.createElement('div'); toast.id='export-toast'; toast.className='export-toast'; document.body.appendChild(toast); }
-  toast.textContent = message;
-  setTimeout(() => toast.remove(), 2600);
+function renderExportPlan(project, cues) {
+  if (!$('export-preview')) return;
+  const base = (project.source_basename || project.name || 'video').replace(/ · nueva transcripción.*$/, '').replace(/\.[^.]+$/, '');
+  const files = [];
+  if (exportState.original) files.push(`<li>Original: <strong>${esc(base)}.${esc(exportState.originalLanguage)}.${esc(exportState.format)}</strong></li>`);
+  if (exportState.translation) files.push(`<li>Traducción: <strong>${exportState.translationLanguage ? `${esc(base)}.${esc(exportState.translationLanguage)}.${esc(exportState.format)}` : 'elige el idioma'}</strong></li>`);
+  if (exportState.bilingual) files.push(`<li>Bilingüe: <strong>${esc(base)}.bilingual.${esc(exportState.format)}</strong></li>`);
+  $('export-preview').innerHTML = files.length ? `<span>Se crearán:</span><ul>${files.join('')}</ul>` : '<span>Selecciona al menos una pista.</span>';
+  const invalid = cues.some(c => !Number.isFinite(c.start) || !Number.isFinite(c.end) || c.start < 0 || c.end <= c.start);
+  if ($('export')) $('export').disabled = invalid || (!exportState.original && !exportState.translation && !exportState.bilingual) || (exportState.translation && !exportState.translationLanguage);
+  if ($('download-original')) $('download-original').disabled = invalid || !cues.some(c => (c.original || '').trim());
+  if ($('download-translation')) $('download-translation').disabled = !exportState.translationLanguage || !cues.some(c => (c.translated || '').trim());
+  if ($('download-translation') && invalid) $('download-translation').disabled = true;
+  if ($('download-bilingual')) $('download-bilingual').disabled = invalid || !cues.some(c => (c.original || '').trim());
+  renderExportChecks(cues);
+}
+function renderExportResults(extra = '') {
+  if (!$('export-result')) return;
+  $('export-result').innerHTML = exportState.results.map(result => `<p class="${result.error ? 'stage-warning' : 'stage-ok'}">${result.track === 'original' ? 'Original' : result.track === 'bilingual' ? 'Bilingüe' : 'Traducción'}: ${result.error ? `${result.uncertain ? 'resultado no confirmado; revisa la carpeta antes de reintentar' : 'no se pudo guardar'} · ${esc(result.error)}` : `guardado en <strong>${esc(result.path)}</strong>`}</p>`).join('') + (extra ? `<p class="stage-warning">${esc(extra)}</p>` : '');
 }
 
 function stageNavigation(project, cues) {
@@ -372,13 +397,14 @@ function renderWorkspace() {
   if (translationDraft?.pid === p.id && !p.translation_language_known && cues.some(c => (c.translated || '').trim()) && !translationDraft.languageExplicit) translationDraft.language = '';
   if (workspaceProject !== p.id) {
     workspaceProject = p.id;
-    exportOpen = false; exportLanguage = null; exportFormat = "srt";
+    exportOpen = false; exportState = null;
     currentStage = p.state === 'draft' ? 'source' : ['queued','transcribing'].includes(p.state) ? 'process' : cues.some(c => c.flag && !c.flag_resolved) ? 'review' : 'translate';
     cueFilter = currentStage === 'review' ? 'sus' : 'all';
   }
   const mode = workspaceMode(p, cues, viewingTrash);
   const ready = mode === "editable";
   const finished = ready;
+  if (!exportOpen) exportState = initialExportState(p, cues);
   const showReadOnly = mode === "locked";
   const canTranslateCue = !viewingTrash && cues.length > 0 && (ready || p.state === "transcribing");
   const oldScroll = $("editor")?.scrollTop || 0;
@@ -423,7 +449,7 @@ function renderWorkspace() {
     if (mode === "draft") $("audio-controls").setAttribute("open", "");
     else $("audio-controls").removeAttribute("open");
   }
-  $("project-header").innerHTML = `<div class="project-top"><strong class="project-title" title="${esc(p.name)}">${esc(p.name)}</strong><span class="status ${esc(p.state)}">${esc(stateName(p))}</span>${stageNavigation(p, cues)}${finished ? `<div class="export-group"><button type="button" id="export-toggle" class="primary" aria-expanded="${exportOpen}">Exportar ▾</button><div id="export-menu" class="export-menu" ${exportOpen ? '' : 'hidden'}><strong>Antes de guardar</strong><div id="export-checks"></div><div class="export-selects"><label>Idioma <select id="language" aria-label="Idioma de exportación"><option value="${translationLanguage(p)[0]}">${translationLanguage(p)[1]}</option><option value="original">Original</option><option value="bilingual">Bilingüe</option></select></label><label>Formato <select id="format" aria-label="Formato"><option>srt</option><option>vtt</option></select></label></div><p class="tiny">${p.source_kind === 'reference' ? 'Destino: misma carpeta del vídeo' : 'Destino: descarga desde el navegador'}</p><button id="export" class="primary">Guardar junto al vídeo</button> <button id="download">Descargar</button></div></div>` : ''}</div>`;
+  $("project-header").innerHTML = `<div class="project-top"><strong class="project-title" title="${esc(p.name)}">${esc(p.name)}</strong><span class="status ${esc(p.state)}">${esc(stateName(p))}</span>${stageNavigation(p, cues)}${finished ? `<div class="export-group"><button type="button" id="export-toggle" class="primary" aria-expanded="${exportOpen}">Exportar ▾</button>${exportMenuMarkup(p, cues)}</div>` : ''}</div>`;
   if (!canTranslateCue) {
     cueEditor = null;
     editorProject = null;
@@ -601,35 +627,58 @@ function renderWorkspace() {
     }
   }
   if (finished) {
-    if (exportLanguage === null) exportLanguage = defaultExportLanguage(cues, p);
-    $("language").value = exportLanguage;
-    $("format").value = exportFormat;
+    const originalToggle = $('export-original'), translationToggle = $('export-translation');
+    const bilingualToggle = $('export-bilingual');
+    originalToggle.checked = exportState.original;
+    translationToggle.checked = exportState.translation;
+    bilingualToggle.checked = exportState.bilingual;
     $('export-toggle').onclick = () => { exportOpen = !exportOpen; $('export-menu').hidden = !exportOpen; $('export-toggle').setAttribute('aria-expanded',String(exportOpen)); };
-    $('language').onchange = () => { exportLanguage = $('language').value; renderExportChecks(cues); };
-    $('format').onchange = () => { exportFormat = $('format').value; };
-    renderExportChecks(cues);
-    $("export").onclick = async () => {
+    originalToggle.onchange = () => { exportState.original = originalToggle.checked; renderExportPlan(p,cues); };
+    translationToggle.onchange = () => { exportState.translation = translationToggle.checked; renderExportPlan(p,cues); };
+    bilingualToggle.onchange = () => { exportState.bilingual = bilingualToggle.checked; renderExportPlan(p,cues); };
+    $('export-original-language').onchange = () => { exportState.originalLanguage = $('export-original-language').value; renderExportPlan(p,cues); };
+    $('export-translation-language').onchange = () => { exportState.translationLanguage = $('export-translation-language').value; renderExportPlan(p,cues); };
+    $('format').onchange = () => { exportState.format = $('format').value; renderExportPlan(p,cues); };
+    renderExportPlan(p,cues);
+    if ($('export')) $('export').onclick = async () => {
       if (busy || !(await settleEdits())) return;
+      const tracks = [];
+      if (exportState.original) tracks.push({track:'original',language:exportState.originalLanguage});
+      if (exportState.translation) tracks.push({track:'translation',language:exportState.translationLanguage});
+      if (exportState.bilingual) tracks.push({track:'bilingual',language:'bilingual'});
+      if (!tracks.length || tracks.some(track=>!track.language)) return;
       busy = true;
+      $('export').disabled = true;
+      renderExportResults('Guardando…');
       try {
-        const saved = await api(`/api/projects/${p.id}/export/local`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            language: $("language").value,
-            format: $("format").value,
-          }),
-        });
-        showExportToast(`Guardado junto al vídeo: ${saved.path.split("/").pop()}`);
+        const expected = detail.cues.map(({id,position,start,end,original,translated}) => ({id,position,start,end,original,translated}));
+        const saved = await api(`/api/projects/${p.id}/export/local-tracks`, {method:'POST',headers:{'Content-Type':'application/json','X-Studio-Local':'1'},body:JSON.stringify({format:exportState.format,tracks,expected})});
+        if (!Array.isArray(saved.results) || saved.results.length !== tracks.length || tracks.some(track => saved.results.filter(result => result && result.track === track.track && (typeof result.error === 'string' && result.error || typeof result.filename === 'string' && result.filename && typeof result.path === 'string' && result.path)).length !== 1)) throw Error('Respuesta incompleta. Comprueba la carpeta antes de reintentar.');
+        for (const result of saved.results) {
+          if (result.filename && ['original','translation','bilingual'].includes(result.track)) {
+            exportState[result.track] = false;
+            if (result.track === 'original') originalToggle.checked = false; else if (result.track === 'translation') translationToggle.checked = false; else bilingualToggle.checked = false;
+          }
+        }
+        exportState.results.push(...saved.results);
+        renderExportResults();
       } catch (error) {
-        alert(`${error.message} Puedes usar Descargar.`);
+        renderExportResults(`No se pudo confirmar el resultado: ${error.message}. Comprueba la carpeta antes de reintentar.`);
       } finally {
-        busy = false;
+        busy = false; renderExportPlan(p,cues);
       }
     };
-    $("download").onclick = async () => {
+    $('download-original').onclick = async () => {
       if (busy || !(await settleEdits())) return;
-      location.href = `/api/projects/${p.id}/export?language=${$("language").value}&format=${$("format").value}`;
+      location.href = `/api/projects/${p.id}/export?track=original&language=${encodeURIComponent(exportState.originalLanguage)}&format=${encodeURIComponent(exportState.format)}`;
+    };
+    $('download-translation').onclick = async () => {
+      if (busy || !(await settleEdits()) || !exportState.translationLanguage) return;
+      location.href = `/api/projects/${p.id}/export?track=translation&language=${encodeURIComponent(exportState.translationLanguage)}&format=${encodeURIComponent(exportState.format)}`;
+    };
+    $('download-bilingual').onclick = async () => {
+      if (busy || !(await settleEdits())) return;
+      location.href = `/api/projects/${p.id}/export?language=bilingual&format=${encodeURIComponent(exportState.format)}`;
     };
   }
   if (canTranslateCue) {

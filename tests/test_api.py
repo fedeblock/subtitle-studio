@@ -87,6 +87,16 @@ def test_bilingual_export_preserves_both_languages(client, queued):
     assert "Hello\nHola" in r.text
 
 
+def test_download_original_uses_selected_language_suffix_without_using_translation(client, queued):
+    pid = upload(client).json()['id']
+    with SessionLocal() as db:
+        db.add(Cue(id='download-original',project_id=pid,position=0,start=0,end=1,original='Hello',translated='Hola'))
+        db.commit()
+    response=client.get(f'/api/projects/{pid}/export?track=original&language=en&format=srt')
+    assert response.status_code == 200 and 'Hello' in response.text and 'Hola' not in response.text
+    assert 'clip.en.srt' in response.headers['content-disposition']
+
+
 def test_export_uses_target_language_text_for_non_spanish_subtitles(client, queued):
     pid=upload(client).json()['id']
     with SessionLocal() as db:

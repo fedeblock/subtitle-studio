@@ -71,6 +71,21 @@ def main():
                 response = {"projects":selected,"errors":[]}
             elif self.path == "/files/subtitle":
                 response = {"srt":"1\n00:00:00,000 --> 00:00:01,000\nHello world.\n"}
+            elif self.path == "/files/export":
+                reference = json.loads((artifacts / body['project_id'] / 'source.json').read_text())
+                source = Path(reference['path'])
+                for index in range(100):
+                    suffix = f' ({index})' if index else ''
+                    output = source.parent / f"{source.stem}.{body['language']}{suffix}.{body['format']}"
+                    try:
+                        with output.open('x', encoding='utf-8') as file:
+                            file.write(body['content'])
+                        break
+                    except FileExistsError:
+                        continue
+                else:
+                    raise RuntimeError('No synthetic export name available')
+                response = {'filename':output.name,'path':str(output)}
             elif self.path == "/translate":
                 if fail_translation[0]:
                     fail_translation[0] = False
@@ -190,9 +205,17 @@ def main():
             detail = requests.get(f"{base}/api/projects/{project_id}",timeout=5).json()
             assert detail["cues"][0]["translated"] == "Hola mundo."
             assert [p.name for p in (artifacts/project_id).iterdir()] == ["source.json"]
+        detail = requests.get(f'{base}/api/projects/{ids[0]}',timeout=5).json()
+        expected = [{key:cue[key] for key in ('id','position','start','end','original','translated')} for cue in detail['cues']]
+        exported = requests.post(f'{base}/api/projects/{ids[0]}/export/local-tracks', headers=local, json={'format':'srt','tracks':[{'track':'original','language':'en'},{'track':'translation','language':'es'}],'expected':expected},timeout=10)
+        exported.raise_for_status()
+        outputs = exported.json()['results']
+        assert [item['filename'] for item in outputs] == ['Synthetic.S01E01.en.srt','Synthetic.S01E01.es.srt']
+        assert 'Hello world.' in Path(outputs[0]['path']).read_text()
+        assert 'Hola mundo.' in Path(outputs[1]['path']).read_text()
         print(docker("ps"), flush=True)
         print(
-            f"PASS: upload → RQ → gateway stand-in → PostgreSQL → edit → SRT/VTT; media range; DB/Redis restart; two-item local batch. Project {pid}",
+            f"PASS: upload → RQ → gateway stand-in → PostgreSQL → edit → SRT/VTT; media range; DB/Redis restart; two-item local batch and two-track export. Project {pid}",
             flush=True,
         )
     except Exception:
