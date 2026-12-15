@@ -231,6 +231,19 @@ def test_translation_contract(gateway, monkeypatch):
     assert payloads[0]["keep_alive"] == "10m"
 
 
+def test_external_model_discovery_and_selection_require_gateway_token(gateway, monkeypatch):
+    monkeypatch.setattr(server, 'discover_external_models', lambda provider, kind: [{'name': f'{provider}:demo', 'provider': provider, 'external': True}])
+    enabled = []
+    monkeypatch.setattr(server, 'enable_external_model', lambda kind, model: enabled.append((kind, model)))
+    payload = {'provider':'openrouter', 'kind':'text'}
+    assert gateway.post('/external-models/discover', json=payload).status_code == 401
+    headers = {'X-Worker-Token': server.TOKEN}
+    result = gateway.post('/external-models/discover', headers=headers, json=payload)
+    assert result.json()[0]['name'] == 'openrouter:demo'
+    assert gateway.post('/external-models/enable', headers=headers, json={'kind':'text', 'model':'openrouter:demo'}).status_code == 200
+    assert enabled == [('text', 'openrouter:demo')]
+
+
 def test_translation_can_target_romanian(gateway, monkeypatch):
     instructions = []
     monkeypatch.setattr(

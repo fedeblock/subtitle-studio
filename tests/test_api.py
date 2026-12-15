@@ -395,6 +395,20 @@ def test_retry_failed_project_and_reject_duplicate(client, queued):
     assert client.post(f"/api/projects/{pid}/retry").status_code == 409
 
 
+def test_external_discovery_and_selection_require_local_action(client, monkeypatch):
+    calls = []
+    def native(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        return SimpleNamespace(json=lambda: [{'name':'openrouter:vendor/model'}] if path.endswith('/discover') else {'ok':True})
+    monkeypatch.setattr(main, 'native_request', native)
+    payload = {'provider':'openrouter','kind':'text'}
+    assert client.post('/api/external-models/discover',json=payload).status_code == 403
+    headers = {'X-Studio-Local':'1'}
+    assert client.post('/api/external-models/discover',json=payload,headers=headers).json() == [{'name':'openrouter:vendor/model'}]
+    assert client.post('/api/external-models/enable',json={'kind':'text','model':'openrouter:vendor/model'},headers=headers).json() == {'ok':True}
+    assert [call[1] for call in calls] == ['/external-models/discover','/external-models/enable']
+
+
 def test_retry_resets_completed_empty_transcription_checkpoint(client, queued):
     from app.core import TranscriptionProgress
     pid = upload(client).json()["id"]

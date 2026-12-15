@@ -1864,6 +1864,28 @@ def available_external_models(kind: Literal["text", "asr"]):
     return native_request("GET", f"/external-models/{kind}", timeout=(5, 15)).json()
 
 
+class ExternalDiscoveryRequest(BaseModel):
+    provider: Literal['openai', 'openrouter', 'elevenlabs']
+    kind: Literal['text', 'asr']
+
+
+class ExternalEnableRequest(BaseModel):
+    kind: Literal['text', 'asr']
+    model: str = Field(min_length=1, max_length=200)
+
+
+@app.post('/api/external-models/discover')
+def discover_external_models(body: ExternalDiscoveryRequest, request: Request):
+    require_local_action(request)
+    return native_request('POST', '/external-models/discover', json=body.model_dump(), timeout=(5, 45)).json()
+
+
+@app.post('/api/external-models/enable')
+def enable_external_model(body: ExternalEnableRequest, request: Request):
+    require_local_action(request)
+    return native_request('POST', '/external-models/enable', json=body.model_dump(), timeout=(5, 15)).json()
+
+
 @app.get("/api/ollama/asr-models")
 def available_ollama_asr_models():
     return native_request("GET", "/ollama/asr-models", timeout=(5, 60)).json()

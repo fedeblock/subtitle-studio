@@ -5,8 +5,11 @@ import io
 import json
 import math
 import os
+import pathlib
 import re
+import tempfile
 import wave
+from threading import Lock
 
 import requests
 
@@ -25,6 +28,115 @@ ASR_MODELS = {
 LANGUAGES = {'Romanian': 'ro', 'Spanish': 'es', 'English': 'en', 'Portuguese': 'pt',
              'French': 'fr', 'Italian': 'it', 'German': 'de', 'Dutch': 'nl',
              'Japanese': 'ja', 'Chinese': 'zh'}
+MODEL_ID = re.compile(r'[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?')
+_models_lock = Lock()
+
+
+def _settings_path():
+    return pathlib.Path(os.environ['STUDIO_DATA']) / 'external-models.json'
+
+
+def _saved_models():
+    path = _settings_path()
+    if path.is_symlink():
+        raise ValueError('Configuración de modelos inválida')
+    if not path.exists():
+        return {'text': [], 'asr': []}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(data, dict) or any(not isinstance(data.get(kind, []), list) or not all(isinstance(x, str) for x in data.get(kind, [])) for kind in ('text', 'asr')):
+            raise ValueError('invalid model settings')
+        return data
+    except (OSError, ValueError) as exc:
+        raise ValueError('No se pudo leer la configuración de modelos externos') from exc
+
+
+def enable_model(kind, name):
+    config = TEXT_MODELS if kind == 'text' else ASR_MODELS if kind == 'asr' else {}
+    provider, separator, model = name.partition(':')
+    if not separator or provider not in config or len(model) > 180 or not MODEL_ID.fullmatch(model):
+        raise ValueError('Identificador de modelo no válido')
+    if not os.environ.get(config[provider][0], '').strip():
+        raise ValueError('Falta la clave del proveedor en .env')
+    path = _settings_path()
+    with _models_lock:
+        data = _saved_models()
+        values = data.setdefault(kind, [])
+        if name in values:
+            return
+        values.append(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_name = None
+        try:
+            with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent, prefix='.external-models-', delete=False) as f:
+                temp_name = f.name
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(temp_name, path)
+        finally:
+            if temp_name and os.path.exists(temp_name):
+                os.unlink(temp_name)
+
+
+def discover(provider, kind):
+    config = TEXT_MODELS if kind == 'text' else ASR_MODELS if kind == 'asr' else {}
+    if provider not in config:
+        raise ValueError('Proveedor no disponible para esta operación')
+    key = os.environ.get(config[provider][0], '').strip()
+    if not key:
+        raise ValueError('Falta la clave del proveedor en .env')
+    url = {'openai':'https://api.openai.com/v1/models', 'openrouter':'https://openrouter.ai/api/v1/models', 'elevenlabs':'https://api.elevenlabs.io/v1/models'}[provider]
+    headers = {'xi-api-key': key} if provider == 'elevenlabs' else {'Authorization': f'Bearer {key}'}
+    params = {'output_modalities': 'transcription'} if provider == 'openrouter' and kind == 'asr' else {}
+    session = requests.Session()
+    session.trust_env = False
+    try:
+        response = session.get(url, headers=headers, params=params, timeout=(10, 30), allow_redirects=False)
+        if not 200 <= response.status_code < 300:
+            if provider == 'elevenlabs' and kind == 'asr' and response.status_code in (401, 403):
+                rows = []  # Some STT keys cannot read ElevenLabs' models endpoint.
+            else:
+                raise provider_error(response)
+        else:
+            payload = response.json()
+            rows = payload if provider == 'elevenlabs' else payload.get('data') if isinstance(payload, dict) else None
+        if not isinstance(rows, list):
+            raise ValueError('Catálogo del proveedor inválido')
+        result, seen = [], set()
+        for item in rows:
+            if not isinstance(item, dict):
+                continue
+            model = item.get('model_id') if provider == 'elevenlabs' else item.get('id')
+            if not isinstance(model, str) or len(model) > 180 or not MODEL_ID.fullmatch(model):
+                continue
+            lower = model.lower()
+            if provider == 'openai':
+                is_asr = 'transcribe' in lower or 'whisper' in lower
+                if kind == 'asr' and not is_asr or kind == 'text' and (is_asr or not re.match(r'^(gpt-|o[0-9])', lower) or any(word in lower for word in ('audio','realtime','image','tts','search','moderation'))):
+                    continue
+            elif provider == 'elevenlabs' and (not (item.get('can_do_speech_to_text') or 'scribe' in lower) or 'realtime' in lower or 'live' in lower):
+                continue
+            elif provider == 'openrouter' and kind == 'text':
+                arch = item.get('architecture') or {}
+                if isinstance(arch, dict) and arch.get('input_modalities') and 'text' not in arch['input_modalities']:
+                    continue
+            full = f'{provider}:{model}'
+            if full in seen:
+                continue
+            seen.add(full)
+            label = item.get('name') if isinstance(item.get('name'), str) else model
+            result.append({'name':full, 'label':label[:200], 'provider':provider, 'external':True})
+        # ElevenLabs' /models may omit STT altogether. These are documented batch
+        # model IDs, not a claim that the caller has access to any of them.
+        if provider == 'elevenlabs' and kind == 'asr':
+            for model in ('scribe_v3', 'scribe_v2', 'scribe_v2_medical'):
+                full = f'elevenlabs:{model}'
+                if full not in seen:
+                    result.append({'name':full, 'label':f'{model} · documentación ElevenLabs', 'provider':provider, 'external':True})
+        return result[:2000]
+    except requests.RequestException as exc:
+        raise ExternalProviderError(502, f'No se pudo consultar el catálogo ({type(exc).__name__})') from exc
+    finally:
+        session.close()
 
 
 def catalog(kind):
@@ -37,6 +149,12 @@ def catalog(kind):
             name = name.strip()
             if name and len(name) <= 180 and all(c.isalnum() or c in '-._/: ' for c in name):
                 entries.append({'name': f'{provider}:{name}', 'provider': provider, 'external': True})
+    seen = {entry['name'] for entry in entries}
+    for name in _saved_models().get(kind, []):
+        provider, separator, model = name.partition(':')
+        if separator and provider in config and os.environ.get(config[provider][0], '').strip() and len(model) <= 180 and MODEL_ID.fullmatch(model) and name not in seen:
+            entries.append({'name': name, 'provider': provider, 'external': True})
+            seen.add(name)
     return entries
 
 

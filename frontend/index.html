@@ -619,6 +619,7 @@ body:not(.home-visible) #workspace { display:flex; flex-direction:column; }
 .translation-dialog { font-size:12px; }
 .translation-dialog .translation-setup p { color:#aebdd4; margin:7px 0; }
 .translation-fields { display:flex; align-items:end; flex-wrap:wrap; gap:10px; margin:6px 0; }.translation-fields label { display:flex; flex:1 1 160px; flex-direction:column; gap:5px; color:#c4d2e7; }.translation-fields select { width:100%; min-width:0; padding:7px; border:1px solid #405473; border-radius:6px; color:#e8edf7; background:#0d172a; }.translation-setup #translate-pending { margin-top:8px; }
+.external-model-picker { margin-top:12px; border-top:1px solid #314057; padding-top:10px; font-size:12px; }.external-model-picker summary { cursor:pointer; color:#bcd8f7; }.external-model-picker [id$="-catalog"] label { display:flex; flex-direction:column; gap:5px; margin:8px 0; }.external-model-picker input,.external-model-picker [id$="-results"] { width:100%; min-width:0; padding:6px; color:#e8edf7; background:#0d172a; border:1px solid #405473; border-radius:6px; }.external-model-picker [id$="-results"] { height:110px; }
 .subtitle-table th select { max-width:130px; padding:3px 5px; border:1px solid #405473; border-radius:5px; color:#e8edf7; background:#0d172a; font-size:11px; }
 .spinner { display:inline-block; width:13px; height:13px; border:2px solid #54708f; border-top-color:#77c6ff; border-radius:50%; vertical-align:-2px; animation:spinner-rotate .8s linear infinite; }
 @keyframes spinner-rotate { to { transform:rotate(360deg); } }
@@ -661,9 +662,9 @@ body:not(.home-visible) #workspace { display:flex; flex-direction:column; }
     </div></main>
     <script src="/editor-state.js?v=cue-translate" defer></script>
     <script src="/avi-preview.js?v=1" defer></script>
-    <script src="/app.js?v=asr-eof-1" defer></script>
+    <script src="/app.js?v=provider-catalog-1" defer></script>
     <script src="/library.js?v=task-controls" defer></script>
-    <script src="/sources.js?v=providers-1" defer></script>
+    <script src="/sources.js?v=provider-catalog-1" defer></script>
     <script src="/model-ui.js?v=providers-1" defer></script>
     <script src="/focus-review.js?v=1" defer></script>
     <script src="/compare-range.js?v=providers-1" defer></script>

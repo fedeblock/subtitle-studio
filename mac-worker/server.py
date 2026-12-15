@@ -15,7 +15,7 @@ import anyio
 from contextlib import asynccontextmanager, suppress
 from model_runtime import ASRRuntime, MLXSession, WhisperSession, clear_metal
 from ollama_asr import OllamaSession, discover_models, discover_text_models
-from external_providers import ExternalASRSession, ExternalProviderError, catalog as external_catalog, complete as external_complete
+from external_providers import ExternalASRSession, ExternalProviderError, catalog as external_catalog, complete as external_complete, discover as discover_external_models, enable_model as enable_external_model
 from model_catalog import catalog, model_entries, deletion_strategies, is_hub_repo
 from sync_audio import create_voice_reference, validate_sync_offset, recover_dense_sync
 from idle_lifecycle import IdleTracker, TrackActivity
@@ -727,6 +727,35 @@ def list_ollama_asr_models():
 @app.get("/external-models/{kind}")
 def list_external_models(kind: Literal["text", "asr"]):
     return external_catalog(kind)
+
+
+class ExternalDiscoveryRequest(BaseModel):
+    provider: Literal['openai', 'openrouter', 'elevenlabs']
+    kind: Literal['text', 'asr']
+
+
+class ExternalEnableRequest(BaseModel):
+    kind: Literal['text', 'asr']
+    model: str = Field(min_length=1, max_length=200)
+
+
+@app.post('/external-models/discover')
+def discover_external(req: ExternalDiscoveryRequest):
+    try:
+        return discover_external_models(req.provider, req.kind)
+    except ExternalProviderError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@app.post('/external-models/enable')
+def enable_external(req: ExternalEnableRequest):
+    try:
+        enable_external_model(req.kind, req.model)
+        return {'ok': True}
+    except (ValueError, OSError) as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 def all_text_models():

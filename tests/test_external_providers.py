@@ -19,6 +19,100 @@ def test_catalog_only_exposes_configured_model_names_not_keys(monkeypatch):
         providers.credential('openai', 'text', 'unconfigured')
 
 
+def test_discovery_uses_provider_catalog_and_enables_only_selected_model(monkeypatch, tmp_path):
+    monkeypatch.setenv('STUDIO_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'private-key')
+    monkeypatch.setenv('OPENROUTER_TEXT_MODELS', 'configured/model')
+    seen = []
+    class Session:
+        trust_env = True
+        def get(self, url, **kwargs):
+            seen.append((url, kwargs, self.trust_env))
+            return SimpleNamespace(status_code=200, json=lambda: {'data': [
+                {'id': 'vendor/one', 'name': 'One', 'architecture': {'input_modalities':['text'],'output_modalities':['text']}},
+                {'id': 'vendor/two', 'name': 'Two', 'architecture': {'input_modalities':['text'],'output_modalities':['text']}},
+                {'id': 'invalid model', 'name': 'Bad'},
+            ]})
+        def close(self): pass
+    monkeypatch.setattr(providers.requests, 'Session', Session)
+    result = providers.discover('openrouter', 'text')
+    assert [x['name'] for x in result] == ['openrouter:vendor/one', 'openrouter:vendor/two']
+    assert seen[0][0] == 'https://openrouter.ai/api/v1/models'
+    assert seen[0][1]['allow_redirects'] is False and seen[0][2] is False
+    assert 'private-key' not in json.dumps(result)
+    providers.enable_model('text', 'openrouter:vendor/two')
+    names = [x['name'] for x in providers.catalog('text')]
+    assert names == ['openrouter:configured/model', 'openrouter:vendor/two']
+    assert providers.credential('openrouter', 'text', 'vendor/two') == 'private-key'
+    assert 'vendor/one' not in json.dumps(names)
+
+
+def test_discovery_filters_speech_models_and_rejects_missing_key(monkeypatch, tmp_path):
+    monkeypatch.setenv('STUDIO_DATA', str(tmp_path))
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    with pytest.raises(ValueError, match='clave'):
+        providers.discover('openai', 'asr')
+    monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
+    class Session:
+        trust_env = True
+        def get(self, *args, **kwargs):
+            return SimpleNamespace(status_code=200, json=lambda: {'data': [{'id':'whisper-1'}, {'id':'gpt-transcribe'}, {'id':'gpt-4o'}, {'id':'gpt-audio'}]})
+        def close(self): pass
+    monkeypatch.setattr(providers.requests, 'Session', Session)
+    assert [x['name'] for x in providers.discover('openai', 'asr')] == ['openai:whisper-1', 'openai:gpt-transcribe']
+
+
+def test_elevenlabs_catalog_falls_back_to_documented_batch_asr_models(monkeypatch):
+    monkeypatch.setenv('ELEVENLABS_API_KEY', 'test-key')
+    class Session:
+        trust_env = True
+        def get(self, *args, **kwargs):
+            return SimpleNamespace(status_code=200, json=lambda: [{'model_id':'eleven_multilingual_v2'}])
+        def close(self): pass
+    monkeypatch.setattr(providers.requests, 'Session', Session)
+    entries = providers.discover('elevenlabs', 'asr')
+    assert {e['name'] for e in entries} >= {'elevenlabs:scribe_v3','elevenlabs:scribe_v2','elevenlabs:scribe_v2_medical'}
+    assert all('documentación' in e['label'] for e in entries)
+
+
+def test_openrouter_uses_transcription_catalog_and_does_not_allow_redirects(monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key')
+    calls = []
+    class Session:
+        trust_env = True
+        def get(self, url, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(status_code=200, json=lambda: {'data':[{'id':'vendor/asr','name':'ASR'}]})
+        def close(self): pass
+    monkeypatch.setattr(providers.requests, 'Session', Session)
+    assert providers.discover('openrouter', 'asr')[0]['name'] == 'openrouter:vendor/asr'
+    assert calls[0]['params'] == {'output_modalities':'transcription'}
+    assert calls[0]['allow_redirects'] is False
+
+
+def test_elevenlabs_documented_fallback_works_with_stt_only_key(monkeypatch):
+    monkeypatch.setenv('ELEVENLABS_API_KEY', 'test-key')
+    class Session:
+        trust_env = True
+        def get(self, *args, **kwargs):
+            return SimpleNamespace(status_code=403)
+        def close(self): pass
+    monkeypatch.setattr(providers.requests, 'Session', Session)
+    assert 'elevenlabs:scribe_v3' in [item['name'] for item in providers.discover('elevenlabs', 'asr')]
+
+
+def test_saved_model_configuration_rejects_bad_ids_and_preserves_invalid_file(monkeypatch, tmp_path):
+    monkeypatch.setenv('STUDIO_DATA', str(tmp_path))
+    monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
+    with pytest.raises(ValueError):
+        providers.enable_model('text', 'openai:../malicious model')
+    path = tmp_path / 'external-models.json'
+    path.write_text('{invalid', encoding='utf-8')
+    with pytest.raises(ValueError):
+        providers.enable_model('text', 'openai:gpt-example')
+    assert path.read_text(encoding='utf-8') == '{invalid'
+
+
 def test_remote_text_request_has_fixed_destination_and_validates_keys(monkeypatch):
     monkeypatch.setenv('OPENROUTER_API_KEY', 'secret-test-key')
     calls = []
