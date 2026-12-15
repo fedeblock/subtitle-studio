@@ -18,6 +18,16 @@ test('init creates a runnable source tree without local data or secrets', () => 
   assert.ok(fs.statSync(path.join(target, 'data')).isDirectory());
   assert.equal(fs.existsSync(path.join(target, '.env')), false);
   assert.deepEqual(fs.readdirSync(path.join(target, 'data')), []);
+  for (const relative of ['README.md', 'docs/INSTALACION.md', 'docs/GUIA-DE-USO.md', 'docs/MODELOS-Y-PROVEEDORES.md', 'docs/DATOS-Y-DESARROLLO.md', 'docs/LICENCIA-Y-DEMOS.md']) {
+    const file = path.join(target, relative);
+    assert.ok(fs.existsSync(file), relative);
+    const text = fs.readFileSync(file, 'utf8');
+    for (const [, href] of text.matchAll(/\]\(([^)]+)\)/g)) {
+      if (/^(?:https?:|mailto:|#)/i.test(href)) continue;
+      const local = href.split('#')[0];
+      assert.ok(fs.existsSync(path.resolve(path.dirname(file), local)), `${relative}: enlace ausente ${href}`);
+    }
+  }
 });
 
 test('init refuses to overwrite an existing directory', () => {

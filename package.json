@@ -1,6 +1,6 @@
 {
   "name": "subtitle-studio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local subtitle transcription, translation and editing for macOS Apple Silicon",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/fedeblock/subtitle-studio.git" },
@@ -12,7 +12,9 @@
     "backend/Dockerfile", "backend/.dockerignore", "backend/requirements.txt", "backend/app/*.py",
     "frontend/Dockerfile", "frontend/.dockerignore", "frontend/*.conf", "frontend/*.html", "frontend/*.js",
     "mac-worker/*.py", "mac-worker/requirements.txt", "scripts/*.py", "scripts/*.sh",
-    "bin/*.cjs", "templates/gitignore", "docs/LOCAL-FILES.md", "docs/MVP-VALIDATION.md", "tests/*.py", "tests/*.cjs"
+    "bin/*.cjs", "templates/gitignore", "docs/INSTALACION.md", "docs/GUIA-DE-USO.md",
+    "docs/MODELOS-Y-PROVEEDORES.md", "docs/DATOS-Y-DESARROLLO.md", "docs/LICENCIA-Y-DEMOS.md",
+    "docs/LOCAL-FILES.md", "docs/MVP-VALIDATION.md", "docs/RELEASE-NOTES-v0.2.0.md", "docs/RELEASE-NOTES-v0.2.1.md", "tests/*.py", "tests/*.cjs"
   ],
   "scripts": {
     "test": "node --test tests/*.test.cjs"
