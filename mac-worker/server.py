@@ -652,7 +652,7 @@ def model_subtitles(texts, context, instruction, model=None):
         + json.dumps(entries, ensure_ascii=False)
     )
     if model and model.startswith(("openai:", "openrouter:")):
-        obj = external_complete(model, prompt)
+        obj = external_complete(model, prompt, expected_keys=list(entries))
         if not isinstance(obj, dict) or set(obj) != set(entries):
             raise ValueError("Invalid translation keys")
         values = [obj[str(i + 1)] for i in range(len(entries))]

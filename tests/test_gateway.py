@@ -797,3 +797,10 @@ def test_external_format_failure_is_nonretryable_after_single_entry_fallback(gat
     assert calls == [2,1]
     assert response.status_code == 422
     assert 'JSON' in response.json()['detail']
+
+
+def test_model_subtitles_passes_expected_schema_keys_to_external_provider(monkeypatch):
+    seen=[]
+    monkeypatch.setattr(server, 'external_complete', lambda model, prompt, **kwargs: seen.append(kwargs) or {'1':'uno','2':'dos'})
+    assert server.model_subtitles(['um','dois'], '', 'Traduce', model='openrouter:google/gemini-2.5-flash-lite') == ['uno','dos']
+    assert seen == [{'expected_keys':['1','2']}]

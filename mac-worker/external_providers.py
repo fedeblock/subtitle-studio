@@ -101,17 +101,32 @@ def post(url, *, headers, **kwargs):
         session.close()
 
 
-def complete(model, prompt):
+def complete(model, prompt, *, expected_keys=None):
     provider, name = model.split(':', 1)
     key = credential(provider, 'text', name)
     url = {'openai': 'https://api.openai.com/v1/chat/completions',
            'openrouter': 'https://openrouter.ai/api/v1/chat/completions'}[provider]
-    result = post(url, headers={'Authorization': f'Bearer {key}'}, json={
+    payload = {
         'model': name, 'temperature': 0,
         'messages': [{'role': 'system', 'content': 'Eres un especialista profesional en subtítulos audiovisuales. Responde con JSON válido.'},
                      {'role': 'user', 'content': prompt}],
         'response_format': {'type': 'json_object'},
-    })
+    }
+    if provider == 'openrouter':
+        # OpenRouter's non-streaming response-healing repairs malformed JSON.
+        payload['plugins'] = [{'id': 'response-healing'}]
+        if name == 'google/gemini-2.5-flash-lite' and expected_keys:
+            schema = {
+                'type': 'object',
+                'properties': {item: {'type': 'string'} for item in expected_keys},
+                'required': list(expected_keys),
+                'additionalProperties': False,
+            }
+            payload['response_format'] = {
+                'type': 'json_schema',
+                'json_schema': {'name': 'subtitles', 'strict': True, 'schema': schema},
+            }
+    result = post(url, headers={'Authorization': f'Bearer {key}'}, json=payload)
     def embedded_error(error):
         code = error.get('code') if isinstance(error, dict) else None
         status = code if isinstance(code, int) and not isinstance(code, bool) and 400 <= code <= 599 else 502
@@ -142,7 +157,14 @@ def complete(model, prompt):
     try:
         return json.loads(content)
     except json.JSONDecodeError as exc:
-        raise ValueError('El proveedor no devolvió JSON de subtítulos válido') from exc
+        # Subtitles can contain actual line breaks. Accept only newline/tab/carriage
+        # return as unescaped controls, never arbitrary control bytes.
+        if all(ord(char) >= 32 or char in '\r\n\t' for char in content):
+            try:
+                return json.loads(content, strict=False)
+            except json.JSONDecodeError:
+                pass
+        raise ValueError(f'El proveedor no devolvió JSON de subtítulos válido (posición {exc.pos})') from exc
 
 
 def word_segments(words, duration):

@@ -140,3 +140,44 @@ def test_json_wrapped_in_code_fence_is_accepted(monkeypatch):
     monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key')
     monkeypatch.setattr(providers, 'post', lambda *args, **kwargs: {'choices': [{'finish_reason': 'stop', 'message': {'content': '```json\n{"1":"Hola"}\n```'}}]})
     assert providers.complete('openrouter:openai/gpt-4o-mini', 'synthetic') == {'1': 'Hola'}
+
+
+def test_gemini_requests_strict_schema_and_openrouter_healing(monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key')
+    monkeypatch.setenv('OPENROUTER_TEXT_MODELS', 'google/gemini-2.5-flash-lite')
+    sent=[]
+    def fake_post(url, **kwargs):
+        sent.append(kwargs['json'])
+        return {'choices': [{'finish_reason': 'stop', 'message': {'content': '{"1":"Hola","2":"Adiós"}'}}]}
+    monkeypatch.setattr(providers, 'post', fake_post)
+    assert providers.complete('openrouter:google/gemini-2.5-flash-lite', 'texto sintético', expected_keys=['1','2']) == {'1':'Hola','2':'Adiós'}
+    request=sent[0]
+    assert request['plugins'] == [{'id':'response-healing'}]
+    assert request['response_format']['type'] == 'json_schema'
+    schema=request['response_format']['json_schema']['schema']
+    assert schema['required'] == ['1','2'] and schema['additionalProperties'] is False
+    assert schema['properties'] == {'1':{'type':'string'},'2':{'type':'string'}}
+
+
+def test_openrouter_healing_does_not_change_openai_request(monkeypatch):
+    monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
+    sent=[]
+    monkeypatch.setattr(providers, 'post', lambda url, **kwargs: sent.append(kwargs['json']) or {'choices':[{'message':{'content':'{"1":"Hola"}'}}]})
+    assert providers.complete('openai:gpt-4o-mini', 'sintético', expected_keys=['1']) == {'1':'Hola'}
+    assert 'plugins' not in sent[0]
+    assert sent[0]['response_format'] == {'type':'json_object'}
+
+
+def test_unescaped_newline_in_json_string_is_recovered(monkeypatch):
+    monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
+    monkeypatch.setattr(providers, 'post', lambda *args, **kwargs: {'choices':[{'message':{'content':'{"1":"Hola\nmundo"}'}}]})
+    assert providers.complete('openai:gpt-4o-mini', 'sintético') == {'1':'Hola\nmundo'}
+
+
+def test_invalid_json_diagnostic_does_not_include_subtitle_content(monkeypatch):
+    monkeypatch.setenv('OPENAI_API_KEY', 'test-key')
+    monkeypatch.setattr(providers, 'post', lambda *args, **kwargs: {'choices':[{'message':{'content':'{"1": BROKEN_PRIVATE_TEXT}'}}]})
+    with pytest.raises(ValueError) as error:
+        providers.complete('openai:gpt-4o-mini', 'sintético')
+    assert 'JSON' in str(error.value) and 'posición' in str(error.value)
+    assert 'BROKEN_PRIVATE_TEXT' not in str(error.value)
