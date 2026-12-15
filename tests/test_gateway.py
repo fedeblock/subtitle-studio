@@ -537,6 +537,47 @@ def test_translation_retries_malformed_batch_individually(gateway, monkeypatch):
     assert response.json()["texts"] == ["Hola", "Mundo"]
 
 
+def test_translation_retries_copied_foreign_batch_without_context(gateway, monkeypatch):
+    originals = [
+        "Porque você não é ninguém e não pode decidir o que vai acontecer.",
+        "Eu quero que você se sente naquela cadeira e escute tudo com atenção.",
+    ]
+    translated = ["Porque no eres nadie y no puedes decidir qué va a ocurrir.",
+                  "Quiero que te sientes en esa silla y escuches todo con atención."]
+    calls = []
+
+    def generate(texts, context, instruction, model=None):
+        calls.append((texts, context))
+        return originals if len(texts) == 2 else [translated[originals.index(texts[0])]]
+
+    monkeypatch.setattr(server, "model_subtitles", generate)
+    response = gateway.post("/translate", headers={"X-Worker-Token": server.TOKEN}, json={
+        "texts": originals, "context": "No traduzcas esta frase anterior.",
+        "source_language": "Portuguese", "target_language": "Spanish",
+    })
+    assert response.status_code == 200
+    assert response.json()["texts"] == translated
+    assert calls == [(originals, "No traduzcas esta frase anterior."), ([originals[0]], ""), ([originals[1]], "")]
+
+
+def test_translation_reports_persistent_copied_foreign_text(gateway, monkeypatch):
+    original = "Porque você não é ninguém e não pode decidir o que vai acontecer com todas as pessoas que estão esperando aqui."
+    monkeypatch.setattr(server, "model_subtitles", lambda texts, context, instruction: texts)
+    response = gateway.post("/translate", headers={"X-Worker-Token": server.TOKEN}, json={
+        "texts": [original], "source_language": "Portuguese", "target_language": "Spanish",
+    })
+    assert response.status_code == 502
+    assert "idioma original" in response.json()["detail"]
+
+
+def test_translation_allows_same_language_or_short_shared_names(gateway, monkeypatch):
+    monkeypatch.setattr(server, "model_subtitles", lambda texts, context, instruction: texts)
+    headers = {"X-Worker-Token": server.TOKEN}
+    same = "Este texto está escrito en español y no tiene que cambiar de idioma en absoluto."
+    assert gateway.post("/translate", headers=headers, json={"texts": [same], "source_language": "Spanish", "target_language": "Spanish"}).status_code == 200
+    assert gateway.post("/translate", headers=headers, json={"texts": ["Harry Potter"], "source_language": "English", "target_language": "Spanish"}).status_code == 200
+
+
 def test_gateway_transcribes_only_selected_validated_audio_track(
     gateway, monkeypatch, tmp_path
 ):

@@ -26,6 +26,8 @@ def test_translation_worker_uses_recipe_language_and_model(client, monkeypatch):
                 "action": "translate",
                 "target_language": "Romanian",
                 "translation_model": "local-model",
+                "selected_source": "asr",
+                "asr_language": "English",
             }
         )
     )
@@ -56,6 +58,7 @@ def test_translation_worker_uses_recipe_language_and_model(client, monkeypatch):
     worker.process_project(pid)
     assert sent[0]["target_language"] == "Romanian"
     assert sent[0]["model"] == "local-model"
+    assert sent[0]["source_language"] == "English"
 
 
 def test_batch_imports_matching_subtitle_then_translates_without_copying_source(

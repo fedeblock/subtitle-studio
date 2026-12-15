@@ -10,6 +10,7 @@ import time
 import subprocess
 import sys
 import tempfile
+from difflib import SequenceMatcher
 import anyio
 from contextlib import asynccontextmanager, suppress
 from model_runtime import ASRRuntime, MLXSession, WhisperSession, clear_metal
@@ -626,6 +627,7 @@ def compare_models(req: CompareASRRequest):
 class TranslateRequest(BaseModel):
     texts: list[str] = Field(min_length=1, max_length=6)
     context: str = ""
+    source_language: str | None = Field(default=None, max_length=100)
     model: str | None = Field(default=None, min_length=1, max_length=200)
     target_language: Literal[
         "Spanish",
@@ -646,9 +648,11 @@ def model_subtitles(texts, context, instruction, model=None):
     prompt = (
         instruction
         + " Devuelve únicamente JSON con las mismas claves y un texto no vacío por clave. "
-        + "Conserva cada entrada como una frase independiente. Contexto anterior: "
-        + context
-        + "\nEntradas: "
+        + "Cada clave de salida debe corresponder exclusivamente al texto de la misma clave de entrada; "
+        + "no combines ni dividas entradas. El contexto es solo información anterior: "
+        + "no lo proceses ni lo incluyas en ninguna respuesta.\nContexto anterior (solo lectura): "
+        + json.dumps(context, ensure_ascii=False)
+        + "\nEntradas que sí debes procesar: "
         + json.dumps(entries, ensure_ascii=False)
     )
     if model and model.startswith(("openai:", "openrouter:")):
@@ -866,30 +870,60 @@ def compare_translations(req: CompareTranslationRequest):
     return {"results": results}
 
 
+def looks_like_copied_translation(originals, values, source_language, target_language):
+    # Only flag substantial near-verbatim batches when the source language is known.
+    # Short names, numbers and cognates can legitimately be identical in both languages.
+    aliases = {
+        "pt": "portuguese", "pt-br": "portuguese", "pt-pt": "portuguese",
+        "es": "spanish", "en": "english", "ro": "romanian", "fr": "french",
+        "it": "italian", "de": "german", "nl": "dutch", "ja": "japanese", "zh": "chinese",
+    }
+    source = (source_language or "").strip().casefold()
+    source = aliases.get(source, source)
+    target = target_language.casefold()
+    known = {"portuguese", "spanish", "english", "romanian", "french", "italian", "german", "dutch", "japanese", "chinese"}
+    if source not in known or source == target:
+        return False
+    total = copied = 0
+    for original, value in zip(originals, values):
+        left = "".join(c for c in original.casefold() if c.isalpha())
+        right = "".join(c for c in value.casefold() if c.isalpha())
+        total += len(left)
+        if left and SequenceMatcher(None, left, right, autojunk=False).ratio() >= 0.93:
+            copied += len(left)
+    return total >= 80 and copied / total >= 0.8
+
+
 @app.post("/translate")
 def translate(req: TranslateRequest):
     instruction = translation_instruction(req.target_language)
 
-    def generate(texts):
+    def generate(texts, context):
         if req.model:
-            return model_subtitles(texts, req.context, instruction, model=req.model)
-        return model_subtitles(texts, req.context, instruction)
+            return model_subtitles(texts, context, instruction, model=req.model)
+        return model_subtitles(texts, context, instruction)
 
     try:
         try:
-            values = generate(req.texts)
+            values = generate(req.texts, req.context)
         except ValueError:
             if len(req.texts) == 1:
                 raise
-            values = [generate([text])[0] for text in req.texts]
+            values = [generate([text], "")[0] for text in req.texts]
         for index, value in enumerate(values):
             if not value.strip():
-                single = generate([req.texts[index]])[0]
+                single = generate([req.texts[index]], "")[0]
                 if not single.strip():
                     raise ValueError(
                         f"Traducción vacía en entrada {index + 1}, incluso individualmente"
                     )
                 values[index] = single
+        if looks_like_copied_translation(req.texts, values, req.source_language, req.target_language):
+            values = [generate([text], "")[0] for text in req.texts]
+            if not all(value.strip() for value in values) or looks_like_copied_translation(
+                req.texts, values, req.source_language, req.target_language
+            ):
+                raise ValueError("La respuesta sigue en el idioma original; revisa el modelo o reintenta")
         return {"texts": values}
     except ExternalProviderError as exc:
         raise HTTPException(exc.status_code, str(exc)) from exc
