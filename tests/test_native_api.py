@@ -1003,6 +1003,119 @@ def test_export_local_passes_srt_to_native_gateway(client, monkeypatch):
     assert result.status_code == 200 and result.json()["filename"] == "original.es.srt"
 
 
+def test_export_tracks_saves_correct_text_and_reports_each_filename(client, monkeypatch):
+    from app.core import Cue
+    pid = local_project()
+    with SessionLocal() as db:
+        db.get(Project, pid).state = 'ready'
+        db.add(Cue(id='export-two',project_id=pid,position=0,start=1,end=2,original='Hello',translated='Hola'))
+        db.commit()
+    calls = []
+    def native(method, path, **kwargs):
+        data = kwargs['json']; calls.append(data)
+        filename = f"original.{data['language']}.srt"
+        return SimpleNamespace(json=lambda: {'filename':filename,'path':f'/selected/{filename}'})
+    monkeypatch.setattr(main,'native_request',native)
+    result=client.post(f'/api/projects/{pid}/export/local-tracks',headers={'X-Studio-Local':'1'},json={'format':'srt','tracks':[{'track':'original','language':'en'},{'track':'translation','language':'es'}]})
+    assert result.status_code == 200
+    assert [(r['track'],r['filename']) for r in result.json()['results']] == [('original','original.en.srt'),('translation','original.es.srt')]
+    assert 'Hello' in calls[0]['content'] and 'Hola' not in calls[0]['content']
+    assert 'Hola' in calls[1]['content'] and 'Hello' not in calls[1]['content']
+
+
+def test_export_tracks_reports_partial_failure_without_hiding_success(client, monkeypatch):
+    from app.core import Cue
+    from fastapi import HTTPException
+    pid = local_project()
+    with SessionLocal() as db:
+        db.get(Project,pid).state='ready'
+        db.add(Cue(id='export-partial',project_id=pid,position=0,start=0,end=1,original='Hello',translated='Hola'))
+        db.commit()
+    def native(method,path,**kwargs):
+        if kwargs['json']['language']=='es': raise HTTPException(409,'No se pudo guardar')
+        return SimpleNamespace(json=lambda:{'filename':'original.en.srt','path':'/selected/original.en.srt'})
+    monkeypatch.setattr(main,'native_request',native)
+    result=client.post(f'/api/projects/{pid}/export/local-tracks',headers={'X-Studio-Local':'1'},json={'format':'srt','tracks':[{'track':'original','language':'en'},{'track':'translation','language':'es'}]})
+    assert result.status_code==200
+    assert result.json()['results'][0]['filename']=='original.en.srt'
+    assert result.json()['results'][1]['error']=='No se pudo guardar'
+
+
+def test_export_tracks_rejects_mislabeled_translation_before_writing(client, monkeypatch):
+    from app.core import Cue
+    pid = local_project()
+    path = Path(main.DATA) / pid / 'source.json'
+    info = json.loads(path.read_text()); info['target_language'] = 'Spanish'
+    path.write_text(json.dumps(info))
+    with SessionLocal() as db:
+        db.get(Project,pid).state='ready'
+        db.add(Cue(id='export-language',project_id=pid,position=0,start=0,end=1,original='Hello',translated='Hola'))
+        db.commit()
+    calls=[]
+    monkeypatch.setattr(main,'native_request',lambda *args,**kwargs: calls.append(args))
+    response=client.post(f'/api/projects/{pid}/export/local-tracks',headers={'X-Studio-Local':'1'},json={'format':'srt','tracks':[{'track':'original','language':'en'},{'track':'translation','language':'fr'}]})
+    assert response.status_code == 409
+    assert not calls
+
+
+def test_export_tracks_preserves_optional_bilingual_export(client, monkeypatch):
+    from app.core import Cue
+    pid = local_project()
+    with SessionLocal() as db:
+        db.get(Project,pid).state='ready'
+        db.add(Cue(id='export-bilingual',project_id=pid,position=0,start=0,end=1,original='Hello',translated='Hola'))
+        db.commit()
+    calls=[]
+    def native(method,path,**kwargs):
+        calls.append(kwargs['json'])
+        return SimpleNamespace(json=lambda:{'filename':'original.bilingual.srt','path':'/selected/original.bilingual.srt'})
+    monkeypatch.setattr(main,'native_request',native)
+    r=client.post(f'/api/projects/{pid}/export/local-tracks',headers={'X-Studio-Local':'1'},json={'format':'srt','tracks':[{'track':'bilingual','language':'bilingual'}]})
+    assert r.status_code == 200
+    assert 'Hello\nHola' in calls[0]['content']
+
+
+def test_export_tracks_rejects_stale_subtitle_snapshot(client, monkeypatch):
+    from app.core import Cue
+    pid = local_project()
+    with SessionLocal() as db:
+        db.get(Project,pid).state='ready'
+        db.add(Cue(id='stale-export',project_id=pid,position=0,start=0,end=1,original='Edited',translated='Hola'))
+        db.commit()
+    calls=[]
+    monkeypatch.setattr(main,'native_request',lambda *args,**kwargs: calls.append(args))
+    stale=[{'id':'stale-export','position':0,'start':0,'end':1,'original':'Old','translated':'Hola'}]
+    r=client.post(f'/api/projects/{pid}/export/local-tracks',headers={'X-Studio-Local':'1'},json={'format':'srt','tracks':[{'track':'original','language':'en'}],'expected':stale})
+    assert r.status_code == 409 and not calls
+
+
+def test_export_tracks_rejects_invalid_times_before_writing(client, monkeypatch):
+    from app.core import Cue
+    pid = local_project()
+    with SessionLocal() as db:
+        db.get(Project,pid).state='ready'
+        db.add(Cue(id='bad-export-time',project_id=pid,position=0,start=3,end=2,original='Hello',translated='Hola'))
+        db.commit()
+    calls=[]
+    monkeypatch.setattr(main,'native_request',lambda *args,**kwargs: calls.append(args))
+    r=client.post(f'/api/projects/{pid}/export/local-tracks',headers={'X-Studio-Local':'1'},json={'format':'srt','tracks':[{'track':'original','language':'en'}]})
+    assert r.status_code == 409 and not calls
+
+
+def test_export_tracks_marks_gateway_failure_as_unconfirmed(client, monkeypatch):
+    from app.core import Cue
+    from fastapi import HTTPException
+    pid = local_project()
+    with SessionLocal() as db:
+        db.get(Project,pid).state='ready'
+        db.add(Cue(id='unknown-export',project_id=pid,position=0,start=0,end=1,original='Hello',translated=''))
+        db.commit()
+    def fail(*args, **kwargs): raise HTTPException(503, 'Gateway no disponible')
+    monkeypatch.setattr(main,'native_request',fail)
+    r=client.post(f'/api/projects/{pid}/export/local-tracks',headers={'X-Studio-Local':'1'},json={'format':'srt','tracks':[{'track':'original','language':'en'}]})
+    assert r.json()['results'][0]['uncertain'] is True
+
+
 def test_subtitle_preview_does_not_start_or_modify_project(client, monkeypatch):
     pid = local_project()
 

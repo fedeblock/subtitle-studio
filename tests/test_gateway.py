@@ -231,6 +231,19 @@ def test_translation_contract(gateway, monkeypatch):
     assert payloads[0]["keep_alive"] == "10m"
 
 
+def test_external_model_discovery_and_selection_require_gateway_token(gateway, monkeypatch):
+    monkeypatch.setattr(server, 'discover_external_models', lambda provider, kind: [{'name': f'{provider}:demo', 'provider': provider, 'external': True}])
+    enabled = []
+    monkeypatch.setattr(server, 'enable_external_model', lambda kind, model: enabled.append((kind, model)))
+    payload = {'provider':'openrouter', 'kind':'text'}
+    assert gateway.post('/external-models/discover', json=payload).status_code == 401
+    headers = {'X-Worker-Token': server.TOKEN}
+    result = gateway.post('/external-models/discover', headers=headers, json=payload)
+    assert result.json()[0]['name'] == 'openrouter:demo'
+    assert gateway.post('/external-models/enable', headers=headers, json={'kind':'text', 'model':'openrouter:demo'}).status_code == 200
+    assert enabled == [('text', 'openrouter:demo')]
+
+
 def test_translation_can_target_romanian(gateway, monkeypatch):
     instructions = []
     monkeypatch.setattr(
@@ -537,6 +550,47 @@ def test_translation_retries_malformed_batch_individually(gateway, monkeypatch):
     assert response.json()["texts"] == ["Hola", "Mundo"]
 
 
+def test_translation_retries_copied_foreign_batch_without_context(gateway, monkeypatch):
+    originals = [
+        "Porque você não é ninguém e não pode decidir o que vai acontecer.",
+        "Eu quero que você se sente naquela cadeira e escute tudo com atenção.",
+    ]
+    translated = ["Porque no eres nadie y no puedes decidir qué va a ocurrir.",
+                  "Quiero que te sientes en esa silla y escuches todo con atención."]
+    calls = []
+
+    def generate(texts, context, instruction, model=None):
+        calls.append((texts, context))
+        return originals if len(texts) == 2 else [translated[originals.index(texts[0])]]
+
+    monkeypatch.setattr(server, "model_subtitles", generate)
+    response = gateway.post("/translate", headers={"X-Worker-Token": server.TOKEN}, json={
+        "texts": originals, "context": "No traduzcas esta frase anterior.",
+        "source_language": "Portuguese", "target_language": "Spanish",
+    })
+    assert response.status_code == 200
+    assert response.json()["texts"] == translated
+    assert calls == [(originals, "No traduzcas esta frase anterior."), ([originals[0]], ""), ([originals[1]], "")]
+
+
+def test_translation_reports_persistent_copied_foreign_text(gateway, monkeypatch):
+    original = "Porque você não é ninguém e não pode decidir o que vai acontecer com todas as pessoas que estão esperando aqui."
+    monkeypatch.setattr(server, "model_subtitles", lambda texts, context, instruction: texts)
+    response = gateway.post("/translate", headers={"X-Worker-Token": server.TOKEN}, json={
+        "texts": [original], "source_language": "Portuguese", "target_language": "Spanish",
+    })
+    assert response.status_code == 502
+    assert "idioma original" in response.json()["detail"]
+
+
+def test_translation_allows_same_language_or_short_shared_names(gateway, monkeypatch):
+    monkeypatch.setattr(server, "model_subtitles", lambda texts, context, instruction: texts)
+    headers = {"X-Worker-Token": server.TOKEN}
+    same = "Este texto está escrito en español y no tiene que cambiar de idioma en absoluto."
+    assert gateway.post("/translate", headers=headers, json={"texts": [same], "source_language": "Spanish", "target_language": "Spanish"}).status_code == 200
+    assert gateway.post("/translate", headers=headers, json={"texts": ["Harry Potter"], "source_language": "English", "target_language": "Spanish"}).status_code == 200
+
+
 def test_gateway_transcribes_only_selected_validated_audio_track(
     gateway, monkeypatch, tmp_path
 ):
@@ -748,3 +802,59 @@ def test_avi_preview_transcodes_only_requested_window(gateway, monkeypatch, tmp_
     assert seen == [(source, 20, 10)]
     assert gateway.get(f'/files/{pid}/preview-segment?start=60', headers=headers).status_code == 416
     assert source.read_bytes() == b'original'
+
+
+def test_external_asr_auth_error_is_not_converted_to_retryable_502(gateway, monkeypatch, tmp_path):
+    from external_providers import ExternalProviderError
+    monkeypatch.setattr(server, 'resolve_source', lambda pid: tmp_path / 'clip.mp4')
+    monkeypatch.setattr(server, 'external_catalog', lambda kind: [{'name': 'elevenlabs:scribe_v3'}])
+    def fail(*args, **kwargs):
+        raise ExternalProviderError(401, 'Faltan permisos para este servicio')
+    monkeypatch.setattr(server.app.state.asr, 'transcribe_chunk', fail)
+    response = gateway.post('/transcribe-chunk', headers={'X-Worker-Token': server.TOKEN}, json={'project_id': str(uuid.uuid4()), 'segment_start': 0, 'model': 'elevenlabs:scribe_v3'})
+    assert response.status_code == 401
+    assert 'permisos' in response.json()['detail']
+
+
+def test_external_translation_auth_error_is_not_split_into_billable_requests(gateway, monkeypatch):
+    from external_providers import ExternalProviderError
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise ExternalProviderError(401, 'Clave o permisos incorrectos')
+    monkeypatch.setattr(server, 'model_subtitles', fail)
+    response = gateway.post('/translate', headers={'X-Worker-Token': server.TOKEN}, json={'texts': ['Uno', 'Dos'], 'target_language': 'Spanish', 'model': 'openai:test'})
+    assert response.status_code == 401
+    assert len(calls) == 1
+
+
+def test_external_improvement_auth_error_is_not_retried_as_server_failure(gateway, monkeypatch):
+    from external_providers import ExternalProviderError
+    monkeypatch.setattr(server, 'all_text_models', lambda: [{'name': 'openrouter:test'}])
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise ExternalProviderError(401, 'Clave o permisos incorrectos')
+    monkeypatch.setattr(server, 'model_subtitles', fail)
+    response = gateway.post('/improve', headers={'X-Worker-Token': server.TOKEN}, json={'texts': ['Uno', 'Dos'], 'model': 'openrouter:test'})
+    assert response.status_code == 401
+    assert len(calls) == 1
+
+
+def test_external_format_failure_is_nonretryable_after_single_entry_fallback(gateway, monkeypatch):
+    calls=[]
+    def fail(texts, *args, **kwargs):
+        calls.append(len(texts))
+        raise ValueError('Respuesta JSON inválida')
+    monkeypatch.setattr(server, 'model_subtitles', fail)
+    response=gateway.post('/translate', headers={'X-Worker-Token':server.TOKEN}, json={'texts':['uno','dos'], 'target_language':'Spanish', 'model':'openrouter:openai/gpt-4o-mini'})
+    assert calls == [2,1]
+    assert response.status_code == 422
+    assert 'JSON' in response.json()['detail']
+
+
+def test_model_subtitles_passes_expected_schema_keys_to_external_provider(monkeypatch):
+    seen=[]
+    monkeypatch.setattr(server, 'external_complete', lambda model, prompt, **kwargs: seen.append(kwargs) or {'1':'uno','2':'dos'})
+    assert server.model_subtitles(['um','dois'], '', 'Traduce', model='openrouter:google/gemini-2.5-flash-lite') == ['uno','dos']
+    assert seen == [{'expected_keys':['1','2']}]

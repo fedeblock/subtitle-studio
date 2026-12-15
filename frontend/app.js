@@ -25,8 +25,7 @@ let projects = [],
   editorSearch = "",
   translationDraft = null,
   exportOpen = false,
-  exportLanguage = null,
-  exportFormat = "srt",
+  exportState = null,
   syncProposal = null,
   syncUndo = null,
   syncRunning = false,
@@ -91,7 +90,7 @@ async function refresh() {
       else persistRoute("library");
     }
     if (typeof auxRoute !== 'undefined' && auxRoute === 'queue' && typeof refreshBatchQueue === 'function') void refreshBatchQueue();
-    if (selected && !$('translation-dialog')?.open && !$('global-sync-dialog')?.open && !syncProposal && !document.querySelector?.('.cue-translate[open]') && !busy && !pendingEdits() && dirty.size === 0 && (typeof focusSession === 'undefined' || !focusSession)) {
+    if (selected && !exportOpen && !$('translation-dialog')?.open && !$('global-sync-dialog')?.open && !syncProposal && !document.querySelector?.('.cue-translate[open]') && !document.querySelector?.('.external-model-picker[open]') && !busy && !pendingEdits() && dirty.size === 0 && (typeof focusSession === 'undefined' || !focusSession)) {
       const pid = selected,
         revision = selectionRevision,
         edits = editRevision;
@@ -252,34 +251,114 @@ function translationLanguage(project = {}) {
   return ({Spanish:['es','Español'],Romanian:['ro','Rumano'],English:['en','Inglés'],Portuguese:['pt','Portugués'],French:['fr','Francés'],Italian:['it','Italiano'],German:['de','Alemán'],Dutch:['nl','Neerlandés'],Japanese:['ja','Japonés'],Chinese:['zh','Chino']})[project.target_language] || ['es','Español'];
 }
 const translationLanguages = [['Spanish','Español'],['English','Inglés'],['Romanian','Rumano'],['Portuguese','Portugués'],['French','Francés'],['Italian','Italiano'],['German','Alemán'],['Dutch','Neerlandés'],['Japanese','Japonés'],['Chinese','Chino']];
+function translationPreference(key) { try { return window.localStorage?.getItem(`ss2-translation-${key}`) || ''; } catch (_) { return ''; } }
+function saveTranslationPreference(key, value) { try { window.localStorage?.setItem(`ss2-translation-${key}`, value); } catch (_) {} }
+function initialTranslationLanguage(project, cues) {
+  if (project.translation_language_known) return project.target_language;
+  if (cues.some(c => (c.translated || '').trim())) return '';
+  const saved = translationPreference('language');
+  return translationLanguages.some(([value]) => value === saved) ? saved : 'Spanish';
+}
+function languageOptions(selected) {
+  return `<option value="" ${!selected?'selected':''}>Idioma…</option>${translationLanguages.map(([value,label])=>`<option value="${value}" ${value===selected?'selected':''}>${label}</option>`).join('')}`;
+}
+function setSelectValue(select, value) {
+  const options = [...select.querySelectorAll('option')];
+  for (const option of options) option.selected = false;
+  const chosen = options.find(option => option.value === value);
+  if (chosen) chosen.selected = true;
+}
+function externalModelMarkup(kind) {
+  const providers = kind === 'asr' ? ['openai','openrouter','elevenlabs'] : ['openai','openrouter'];
+  return `<details class="external-model-picker"><summary>Buscar modelos de proveedores</summary><p class="tiny">Consulta el catálogo sin enviar audio ni subtítulos. Comprueba el precio y la compatibilidad antes de usar un modelo.</p><div class="translation-fields"><label>Proveedor <select id="external-${kind}-provider">${providers.map((name,index)=>`<option value="${name}" ${index===0?'selected':''}>${esc(name)}</option>`).join('')}</select></label><button type="button" id="external-${kind}-search">Buscar</button></div><div id="external-${kind}-catalog" hidden><label>Filtrar <input type="search" id="external-${kind}-filter" placeholder="Nombre o identificador"></label><label>Modelo <select id="external-${kind}-results" size="5" aria-label="Modelos encontrados"></select></label><button type="button" id="external-${kind}-enable">Añadir modelo seleccionado</button></div><p id="external-${kind}-status" class="tiny" role="status"></p></details>`;
+}
+function bindExternalModels(kind, onEnabled) {
+  const search = $(`external-${kind}-search`), results = $(`external-${kind}-results`), status = $(`external-${kind}-status`), filter = $(`external-${kind}-filter`);
+  if (!search || !results || !status || !filter) return;
+  let models = [];
+  const paint = () => {
+    const query = filter.value.trim().toLocaleLowerCase();
+    const matches = models.filter(item => `${item.label || ''} ${item.name}`.toLocaleLowerCase().includes(query));
+    results.innerHTML = matches.map(item => `<option value="${esc(item.name)}">${esc(item.label || item.name)} · ${esc(item.name)}</option>`).join('');
+    const note = $(`external-${kind}-provider`).value === 'elevenlabs' ? ' ElevenLabs puede omitir Scribe en su catálogo; se incluyen modelos de su documentación.' : '';
+    status.textContent = `${matches.length} modelos encontrados. La disponibilidad, el precio y la compatibilidad dependen del proveedor.${note}`;
+  };
+  filter.oninput = paint;
+  search.onclick = async () => {
+    search.disabled = true; status.textContent = 'Consultando el catálogo…';
+    try {
+      const provider = $(`external-${kind}-provider`).value;
+      models = await api('/api/external-models/discover', {method:'POST',headers:{'Content-Type':'application/json','X-Studio-Local':'1'},body:JSON.stringify({provider,kind})});
+      if (!Array.isArray(models)) throw Error('Catálogo inválido');
+      $(`external-${kind}-catalog`).hidden = false;
+      filter.value = ''; paint();
+    } catch (error) { status.textContent = error.message; }
+    finally { search.disabled = false; }
+  };
+  $(`external-${kind}-enable`).onclick = async () => {
+    const model = results.value;
+    if (!model) { status.textContent = 'Selecciona un modelo de la lista.'; return; }
+    try {
+      await api('/api/external-models/enable', {method:'POST',headers:{'Content-Type':'application/json','X-Studio-Local':'1'},body:JSON.stringify({kind,model})});
+      await onEnabled(model);
+      status.textContent = 'Modelo añadido. Revisa el coste antes de utilizarlo.';
+    } catch (error) { status.textContent = error.message; }
+  };
+}
 function translationHeader(project, readOnly) {
   if (readOnly || viewingTrash || !['ready','failed','cancelled'].includes(project.state)) return 'traducción';
   const locked = project.translation_language_known && (detail?.cues || []).some(c => (c.translated || '').trim());
-  const destination = translationDraft?.pid === project.id ? translationDraft.language : project.translation_language_known ? project.target_language : '';
-  return `traducción <select id="translation-language" aria-label="Idioma de destino" ${locked ? 'disabled title="Idioma fijado por las traducciones existentes"' : ''}><option value="">Idioma…</option>${translationLanguages.map(([value,label])=>`<option value="${value}" ${value===destination?'selected':''}>${label}</option>`).join('')}</select>`;
+  const destination = translationDraft?.pid === project.id ? translationDraft.language : initialTranslationLanguage(project, detail?.cues || []);
+  return `traducción <select id="translation-language" aria-label="Idioma de destino" ${locked ? 'disabled title="Idioma fijado por las traducciones existentes"' : ''}>${languageOptions(destination)}</select>`;
 }
-function defaultExportLanguage(cues, project = {}) {
-  return cues.some(c => (c.translated || "").trim()) ? translationLanguage(project)[0] : "original";
+const exportLanguages = [['en','Inglés'],['es','Español'],['pt','Portugués'],['ro','Rumano'],['fr','Francés'],['it','Italiano'],['de','Alemán'],['nl','Neerlandés'],['ja','Japonés'],['zh','Chino']];
+function exportLanguageCode(value) {
+  const codes = {english:'en',eng:'en',spanish:'es',spa:'es',portuguese:'pt',por:'pt',romanian:'ro',ron:'ro',rum:'ro',french:'fr',fra:'fr',fre:'fr',italian:'it',ita:'it',german:'de',deu:'de',ger:'de',dutch:'nl',nld:'nl',japanese:'ja',jpn:'ja',chinese:'zh',zho:'zh'};
+  const key = String(value || '').toLowerCase();
+  return exportLanguages.some(([code]) => code === key) ? key : codes[key] || '';
 }
-
-
+function initialExportState(project, cues) {
+  return {original:cues.some(c => (c.original || '').trim()), translation:cues.some(c => (c.translated || '').trim()), bilingual:false, originalLanguage:exportLanguageCode(project.source_language) || 'original', translationLanguage:project.translation_language_known ? exportLanguageCode(project.target_language) : '', format:'srt', results:[]};
+}
+function exportOptions(selected, allowUnknown) {
+  return `${allowUnknown ? `<option value="original" ${selected==='original'?'selected':''}>Sin identificar</option>` : `<option value="" ${!selected?'selected':''}>Elige el idioma…</option>`}${exportLanguages.map(([code,label])=>`<option value="${code}" ${code===selected?'selected':''}>${label}</option>`).join('')}`;
+}
+function exportMenuMarkup(project, cues) {
+  const originalCount = cues.filter(c => (c.original || '').trim()).length, translatedCount = cues.filter(c => (c.translated || '').trim()).length;
+  const local = project.source_kind === 'reference';
+  return `<div id="export-menu" class="export-menu" ${exportOpen ? '' : 'hidden'}><strong>Guardar subtítulos</strong><p class="tiny">${local ? `Destino: ${esc(project.source_directory || 'misma carpeta del vídeo')}` : 'Destino: descargas del navegador'}</p><div id="export-checks"></div><div class="export-track"><label><input id="export-original" type="checkbox" ${exportState.original?'checked':''} ${!originalCount?'disabled':''}> <strong>Original o transcripción</strong> · ${originalCount} segmentos</label><label>Idioma del original <select id="export-original-language">${exportOptions(exportState.originalLanguage,true)}</select></label></div><div class="export-track"><label><input id="export-translation" type="checkbox" ${exportState.translation?'checked':''} ${!translatedCount?'disabled':''}> <strong>Traducción</strong> · ${translatedCount} de ${originalCount} segmentos</label><label>Idioma de la traducción <select id="export-translation-language" ${project.translation_language_known?'disabled':''}>${exportOptions(exportState.translationLanguage,false)}</select></label></div><details class="export-more"><summary>Más opciones</summary><label><input id="export-bilingual" type="checkbox" ${exportState.bilingual?'checked':''} ${!originalCount?'disabled':''}> Bilingüe: original y traducción en un archivo</label><button id="download-bilingual" type="button" ${!originalCount?'disabled':''}>Descargar bilingüe</button></details><label class="export-format">Formato <select id="format"><option value="srt" ${exportState.format==='srt'?'selected':''}>SRT</option><option value="vtt" ${exportState.format==='vtt'?'selected':''}>VTT</option></select></label><div id="export-preview" class="export-preview"></div><p class="tiny">Si el nombre ya existe, se añade un número; no se sobrescribe.</p>${local ? '<button id="export" class="primary" type="button">Guardar seleccionados junto al vídeo</button>' : ''}<div class="export-downloads"><button id="download-original" type="button" ${!originalCount?'disabled':''}>Descargar original</button><button id="download-translation" type="button" ${!translatedCount?'disabled':''}>Descargar traducción</button></div><div id="export-result" role="status" aria-live="polite"></div></div>`;
+}
 function renderExportChecks(cues) {
   const container = $('export-checks');
   if (!container) return;
   const valid = cues.filter(c => Number.isFinite(c.start) && Number.isFinite(c.end) && c.start >= 0 && c.end > c.start).length;
-  const missing = cues.filter(c => !(c.translated || '').trim()).length;
+  const missing = cues.filter(c => (c.original || '').trim() && !(c.translated || '').trim()).length;
   const suspicious = cues.filter(c => c.flag && !c.flag_resolved).length;
-  container.innerHTML = `<p class="${valid === cues.length ? 'stage-ok' : 'stage-warning'}">${valid === cues.length ? '✓' : '⚠'} ${valid} de ${cues.length} segmentos con tiempos válidos</p>${exportLanguage === 'original' ? '' : missing ? `<p class="stage-warning">⚠ ${missing} sin traducir <button id="export-show-untranslated" type="button">ver</button></p>` : '<p class="stage-ok">✓ Todo traducido</p>'}${suspicious ? `<p class="stage-warning">⚠ ${suspicious} dudosos sin revisar <button id="export-show-suspicious" type="button">revisar</button></p>` : '<p class="stage-ok">✓ Sin dudosos pendientes</p>'}`;
+  container.innerHTML = `<p class="${valid === cues.length ? 'stage-ok' : 'stage-warning'}">${valid === cues.length ? '✓' : '⚠'} ${valid} de ${cues.length} segmentos con tiempos válidos${valid === cues.length ? '' : '; corrígelos antes de guardar'}</p>${missing ? `<p class="stage-warning">⚠ ${missing} sin traducir${exportState.translation ? '; se omitirán de la traducción' : ''}. <button id="export-show-untranslated" type="button">Ver</button></p>` : ''}${suspicious ? `<p class="stage-warning">⚠ ${suspicious} dudosos sin revisar <button id="export-show-suspicious" type="button">Revisar</button></p>` : ''}`;
   for (const [id,filter] of [['export-show-untranslated','untr'],['export-show-suspicious','sus']]) {
     const button=$(id);
     if (button) button.onclick = async () => { if (!(await settleEdits())) return; exportOpen=false; cueFilter=filter; if (filter === 'sus') currentStage='review'; renderWorkspace(); };
   }
 }
-function showExportToast(message) {
-  let toast = $('export-toast');
-  if (!toast) { toast = document.createElement('div'); toast.id='export-toast'; toast.className='export-toast'; document.body.appendChild(toast); }
-  toast.textContent = message;
-  setTimeout(() => toast.remove(), 2600);
+function renderExportPlan(project, cues) {
+  if (!$('export-preview')) return;
+  const base = (project.source_basename || project.name || 'video').replace(/ · nueva transcripción.*$/, '').replace(/\.[^.]+$/, '');
+  const files = [];
+  if (exportState.original) files.push(`<li>Original: <strong>${esc(base)}.${esc(exportState.originalLanguage)}.${esc(exportState.format)}</strong></li>`);
+  if (exportState.translation) files.push(`<li>Traducción: <strong>${exportState.translationLanguage ? `${esc(base)}.${esc(exportState.translationLanguage)}.${esc(exportState.format)}` : 'elige el idioma'}</strong></li>`);
+  if (exportState.bilingual) files.push(`<li>Bilingüe: <strong>${esc(base)}.bilingual.${esc(exportState.format)}</strong></li>`);
+  $('export-preview').innerHTML = files.length ? `<span>Se crearán:</span><ul>${files.join('')}</ul>` : '<span>Selecciona al menos una pista.</span>';
+  const invalid = cues.some(c => !Number.isFinite(c.start) || !Number.isFinite(c.end) || c.start < 0 || c.end <= c.start);
+  if ($('export')) $('export').disabled = invalid || (!exportState.original && !exportState.translation && !exportState.bilingual) || (exportState.translation && !exportState.translationLanguage);
+  if ($('download-original')) $('download-original').disabled = invalid || !cues.some(c => (c.original || '').trim());
+  if ($('download-translation')) $('download-translation').disabled = !exportState.translationLanguage || !cues.some(c => (c.translated || '').trim());
+  if ($('download-translation') && invalid) $('download-translation').disabled = true;
+  if ($('download-bilingual')) $('download-bilingual').disabled = invalid || !cues.some(c => (c.original || '').trim());
+  renderExportChecks(cues);
+}
+function renderExportResults(extra = '') {
+  if (!$('export-result')) return;
+  $('export-result').innerHTML = exportState.results.map(result => `<p class="${result.error ? 'stage-warning' : 'stage-ok'}">${result.track === 'original' ? 'Original' : result.track === 'bilingual' ? 'Bilingüe' : 'Traducción'}: ${result.error ? `${result.uncertain ? 'resultado no confirmado; revisa la carpeta antes de reintentar' : 'no se pudo guardar'} · ${esc(result.error)}` : `guardado en <strong>${esc(result.path)}</strong>`}</p>`).join('') + (extra ? `<p class="stage-warning">${esc(extra)}</p>` : '');
 }
 
 function stageNavigation(project, cues) {
@@ -301,9 +380,8 @@ function stagePanel(project, cues) {
     const existing = cues.some(c => (c.translated || '').trim());
     const locked = existing && project.translation_language_known;
     const editable = !viewingTrash && ['ready','failed','cancelled'].includes(project.state);
-    const selectedLanguage = translationDraft?.pid === project.id ? translationDraft.language : project.translation_language_known ? project.target_language : "";
-    const languageLabel = translationLanguages.find(([value]) => value === selectedLanguage)?.[1];
-    return `<button type="button" id="open-translation-dialog">Traducir subtítulos · ${pending} pendientes</button><dialog id="translation-dialog" class="preferences-dialog translation-dialog" aria-labelledby="translation-title"><div class="preferences-heading"><strong id="translation-title">Traducir subtítulos</strong><button id="close-translation-dialog" type="button" aria-label="Cerrar">✕</button></div><div class="translation-setup"><p class="tiny">${pending} pendientes · ${completed} traducidos</p><p>Idioma de destino: <strong id="translation-language-label">${esc(languageLabel || "sin seleccionar")}</strong></p>${editable ? `<div class="translation-fields"><label>Modelo <select id="translation-model"><option value="">Consultando modelos…</option></select></label>${pending ? '<button id="translate-pending" class="primary" type="button">Traducir pendientes</button>' : '<span class="stage-ok">Todo traducido</span>'}</div><div id="translation-model-status" class="tiny" role="status"><span class="spinner" aria-hidden="true"></span> Consultando modelos…</div>${locked ? '<p class="tiny">El idioma está fijado porque ya hay traducciones; se mantendrá para las entradas pendientes.</p>' : existing ? '<p class="tiny">Indica el idioma de las traducciones existentes en la columna: cierra esta ventana, elígelo y vuelve para confirmarlo.</p><button id="confirm-translation-language" type="button">Confirmar idioma existente</button>' : '<p class="tiny">Para elegir o cambiar el idioma, cierra esta ventana y usa el título de la columna de traducción.</p>'}` : '<p>La operación se está procesando. Los segmentos disponibles siguen visibles.</p>'}</div></dialog>`;
+    const selectedLanguage = translationDraft?.pid === project.id ? translationDraft.language : initialTranslationLanguage(project, cues);
+    return `<button type="button" id="open-translation-dialog">Traducir subtítulos · ${pending} pendientes</button><dialog id="translation-dialog" class="preferences-dialog translation-dialog" aria-labelledby="translation-title"><div class="preferences-heading"><strong id="translation-title">Traducir subtítulos</strong><button id="close-translation-dialog" type="button" aria-label="Cerrar">✕</button></div><div class="translation-setup"><p class="tiny">${pending} pendientes · ${completed} traducidos</p>${editable ? `<div class="translation-fields"><label>Idioma de destino <select id="translation-dialog-language" ${locked ? 'disabled' : ''}>${languageOptions(selectedLanguage)}</select></label><label>Modelo <select id="translation-model"><option value="">Consultando modelos…</option></select></label>${pending ? '<button id="translate-pending" class="primary" type="button">Traducir pendientes</button>' : '<span class="stage-ok">Todo traducido</span>'}</div><div id="translation-model-status" class="tiny" role="status"><span class="spinner" aria-hidden="true"></span> Consultando modelos…</div>${locked ? '<p class="tiny">El idioma está fijado porque ya hay traducciones; se mantendrá para las entradas pendientes.</p>' : existing ? '<p class="tiny">Indica el idioma de las traducciones existentes y confírmalo antes de continuar.</p><button id="confirm-translation-language" type="button">Confirmar idioma existente</button>' : ''}${externalModelMarkup('text')}` : '<p>La operación se está procesando. Los segmentos disponibles siguen visibles.</p>'}</div></dialog>`;
   }
   return '';
 }
@@ -316,15 +394,17 @@ function renderWorkspace() {
   if (!detail) return;
   let p = detail.project,
     cues = detail.cues;
+  if (translationDraft?.pid === p.id && !p.translation_language_known && cues.some(c => (c.translated || '').trim()) && !translationDraft.languageExplicit) translationDraft.language = '';
   if (workspaceProject !== p.id) {
     workspaceProject = p.id;
-    exportOpen = false; exportLanguage = null; exportFormat = "srt";
+    exportOpen = false; exportState = null;
     currentStage = p.state === 'draft' ? 'source' : ['queued','transcribing'].includes(p.state) ? 'process' : cues.some(c => c.flag && !c.flag_resolved) ? 'review' : 'translate';
     cueFilter = currentStage === 'review' ? 'sus' : 'all';
   }
   const mode = workspaceMode(p, cues, viewingTrash);
   const ready = mode === "editable";
   const finished = ready;
+  if (!exportOpen) exportState = initialExportState(p, cues);
   const showReadOnly = mode === "locked";
   const canTranslateCue = !viewingTrash && cues.length > 0 && (ready || p.state === "transcribing");
   const oldScroll = $("editor")?.scrollTop || 0;
@@ -369,7 +449,7 @@ function renderWorkspace() {
     if (mode === "draft") $("audio-controls").setAttribute("open", "");
     else $("audio-controls").removeAttribute("open");
   }
-  $("project-header").innerHTML = `<div class="project-top"><strong class="project-title" title="${esc(p.name)}">${esc(p.name)}</strong><span class="status ${esc(p.state)}">${esc(stateName(p))}</span>${stageNavigation(p, cues)}${finished ? `<div class="export-group"><button type="button" id="export-toggle" class="primary" aria-expanded="${exportOpen}">Exportar ▾</button><div id="export-menu" class="export-menu" ${exportOpen ? '' : 'hidden'}><strong>Antes de guardar</strong><div id="export-checks"></div><div class="export-selects"><label>Idioma <select id="language" aria-label="Idioma de exportación"><option value="${translationLanguage(p)[0]}">${translationLanguage(p)[1]}</option><option value="original">Original</option><option value="bilingual">Bilingüe</option></select></label><label>Formato <select id="format" aria-label="Formato"><option>srt</option><option>vtt</option></select></label></div><p class="tiny">${p.source_kind === 'reference' ? 'Destino: misma carpeta del vídeo' : 'Destino: descarga desde el navegador'}</p><button id="export" class="primary">Guardar junto al vídeo</button> <button id="download">Descargar</button></div></div>` : ''}</div>`;
+  $("project-header").innerHTML = `<div class="project-top"><strong class="project-title" title="${esc(p.name)}">${esc(p.name)}</strong><span class="status ${esc(p.state)}">${esc(stateName(p))}</span>${stageNavigation(p, cues)}${finished ? `<div class="export-group"><button type="button" id="export-toggle" class="primary" aria-expanded="${exportOpen}">Exportar ▾</button>${exportMenuMarkup(p, cues)}</div>` : ''}</div>`;
   if (!canTranslateCue) {
     cueEditor = null;
     editorProject = null;
@@ -398,7 +478,7 @@ function renderWorkspace() {
     cueEditor.reconcile(cues);
   $('global-editor-bar').innerHTML = canTranslateCue ? `<div class="history-actions" role="group" aria-label="Historial de edición"><button id="undo-edit" title="Deshacer (⌘Z / Ctrl+Z)">↶ Deshacer</button><button id="redo-edit" title="Rehacer (⌘⇧Z / Ctrl+Shift+Z)">↷ Rehacer</button><button id="retry-save" hidden>Reintentar guardado</button></div>${ready ? editorToolbar(cues, p) : ''}<span id="save-status" role="status" aria-live="polite"></span>` : '';
   $('global-editor-bar').hidden = !canTranslateCue;
-  $("workspace-controls").innerHTML = `<div id="stage-panel">${stagePanel(p, cues)}</div><div id="task-progress"></div>${p.error ? `<div class="notice error">${esc(p.error)} ${p.state === "failed" && !viewingTrash && !p.error.startsWith('Mejora incompleta:') ? '<button id="retry">Reintentar pendientes</button>' : ""}</div>` : ""}${p.timing_warnings?.length ? `<div class="notice">Revisa el texto y los tiempos aproximados en ${p.timing_warnings.length} tramo(s): ${p.timing_warnings.slice(0, 6).map(t => time(t)).join(', ')}${p.timing_warnings.length > 6 ? '…' : ''}. Los tiempos pueden abarcar todo el tramo y el modelo podría haber interpretado sonidos como voz.</div>` : ''}${!ready && showReadOnly ? editorToolbar(cues, p, true) : ""}${ready ? globalSyncDialogMarkup() : ''}${p.batch?.status === 'review' && !viewingTrash ? '<button id="continue-batch" class="primary">Continuar lote</button>' : ''}${!ready && !viewingTrash && p.source_kind === "reference" && ["ready", "failed", "cancelled"].includes(p.state) && (p.state === "ready" || p.state === "cancelled" || cues.length) ? '<button id="retranscribe">Volver a transcribir</button>' : ''}`;
+  $("workspace-controls").innerHTML = `<div id="stage-panel">${stagePanel(p, cues)}</div><div id="task-progress"></div>${p.error ? `<div class="notice error">${esc(p.error)} ${p.state === "failed" && !viewingTrash && !p.error.startsWith('Mejora incompleta:') ? '<button id="retry">Reintentar pendientes</button>' : ""}</div>` : ""}${p.timing_warnings?.length ? `<div class="notice">Revisa el texto y los tiempos aproximados en ${p.timing_warnings.length} tramo(s): ${p.timing_warnings.slice(0, 6).map(t => time(t)).join(', ')}${p.timing_warnings.length > 6 ? '…' : ''}. Los tiempos pueden abarcar todo el tramo y el modelo podría haber interpretado sonidos como voz.</div>` : ''}${!ready && showReadOnly ? editorToolbar(cues, p, true) : ""}${ready ? globalSyncDialogMarkup() : ''}${p.batch?.status === 'review' && !viewingTrash ? '<button id="continue-batch" class="primary">Continuar lote</button>' : ''}${!ready && !viewingTrash && p.source_kind === "reference" && ["ready", "failed", "cancelled"].includes(p.state) ? `<button id="retranscribe">${cues.length ? "Volver a transcribir" : "Elegir transcripción"}</button>` : ''}`;
   if (!cues.length && !viewingTrash && typeof lastComparisonUndo !== 'undefined' && lastComparisonUndo?.pid === p.id) {
     $('workspace-controls').insertAdjacentHTML('beforeend', '<button id="undo-empty-delete" type="button">Deshacer última operación</button>');
     $('undo-empty-delete').onclick = () => undoLastComparison(p.id);
@@ -432,17 +512,31 @@ function renderWorkspace() {
   if ($('global-sync-close')) $('global-sync-close').onclick = () => $('global-sync-dialog').close();
   if ($('global-sync-preview')) $('global-sync-preview').onclick = previewGlobalAlignment;
   if ($('translation-language')) {
-    if (translationDraft?.pid !== p.id) translationDraft = {pid:p.id, language:p.translation_language_known ? p.target_language : '', model:p.translation_model || ''};
-    $('translation-language').onchange = () => {
-      translationDraft.language = $('translation-language').value;
-      if ($('translation-language-label')) $('translation-language-label').textContent = translationLanguages.find(([value]) => value === translationDraft.language)?.[1] || 'sin seleccionar';
-      document.querySelectorAll('.cue-language').forEach(select => { select.value = translationDraft.language; });
+    if (translationDraft?.pid !== p.id) translationDraft = {pid:p.id, language:initialTranslationLanguage(p, cues), model:p.translation_model || translationPreference('model') || ''};
+    const changeLanguage = event => {
+      translationDraft.language = event.target.value;
+      translationDraft.languageExplicit = true;
+      for (const id of ['translation-language','translation-dialog-language']) if ($(id) && $(id) !== event.target) setSelectValue($(id), translationDraft.language);
+      document.querySelectorAll('.cue-language').forEach(select => { setSelectValue(select, translationDraft.language); });
+      if (translationDraft.language && !cues.some(c => (c.translated || '').trim())) saveTranslationPreference('language', translationDraft.language);
     };
-    if ($('translation-model')) { $('translation-model').onchange = () => { translationDraft.model = $('translation-model').value; }; void loadTranslationModels(p.id); }
+    $('translation-language').onchange = changeLanguage;
+    if ($('translation-dialog-language')) $('translation-dialog-language').onchange = changeLanguage;
+    if ($('translation-model')) { $('translation-model').onchange = () => { translationDraft.model = $('translation-model').value; saveTranslationPreference('model', translationDraft.model); }; void loadTranslationModels(p.id); }
   }
+  bindExternalModels('text', async model => {
+    translationDraft.model = model;
+    saveTranslationPreference('model', model);
+    await loadTranslationModels(p.id);
+  });
+  bindExternalModels('asr', async model => {
+    await loadOllamaAsrModels(p.id);
+    if ($('asr-model')) setSelectValue($('asr-model'), model);
+    if ($('asr-ollama-status')) $('asr-ollama-status').textContent = 'Servicio externo: se enviará audio a Internet y puede generar costes. Revisa las condiciones del proveedor.';
+  });
   if ($('confirm-translation-language')) $('confirm-translation-language').onclick = async () => {
     if (busy || !(await settleEdits())) return;
-    const language = $('translation-language')?.value;
+    const language = $('translation-dialog-language')?.value || $('translation-language')?.value;
     if (!language) { alert('Elige el idioma de las traducciones existentes.'); return; }
     busy = true;
     try {
@@ -533,35 +627,58 @@ function renderWorkspace() {
     }
   }
   if (finished) {
-    if (exportLanguage === null) exportLanguage = defaultExportLanguage(cues, p);
-    $("language").value = exportLanguage;
-    $("format").value = exportFormat;
+    const originalToggle = $('export-original'), translationToggle = $('export-translation');
+    const bilingualToggle = $('export-bilingual');
+    originalToggle.checked = exportState.original;
+    translationToggle.checked = exportState.translation;
+    bilingualToggle.checked = exportState.bilingual;
     $('export-toggle').onclick = () => { exportOpen = !exportOpen; $('export-menu').hidden = !exportOpen; $('export-toggle').setAttribute('aria-expanded',String(exportOpen)); };
-    $('language').onchange = () => { exportLanguage = $('language').value; renderExportChecks(cues); };
-    $('format').onchange = () => { exportFormat = $('format').value; };
-    renderExportChecks(cues);
-    $("export").onclick = async () => {
+    originalToggle.onchange = () => { exportState.original = originalToggle.checked; renderExportPlan(p,cues); };
+    translationToggle.onchange = () => { exportState.translation = translationToggle.checked; renderExportPlan(p,cues); };
+    bilingualToggle.onchange = () => { exportState.bilingual = bilingualToggle.checked; renderExportPlan(p,cues); };
+    $('export-original-language').onchange = () => { exportState.originalLanguage = $('export-original-language').value; renderExportPlan(p,cues); };
+    $('export-translation-language').onchange = () => { exportState.translationLanguage = $('export-translation-language').value; renderExportPlan(p,cues); };
+    $('format').onchange = () => { exportState.format = $('format').value; renderExportPlan(p,cues); };
+    renderExportPlan(p,cues);
+    if ($('export')) $('export').onclick = async () => {
       if (busy || !(await settleEdits())) return;
+      const tracks = [];
+      if (exportState.original) tracks.push({track:'original',language:exportState.originalLanguage});
+      if (exportState.translation) tracks.push({track:'translation',language:exportState.translationLanguage});
+      if (exportState.bilingual) tracks.push({track:'bilingual',language:'bilingual'});
+      if (!tracks.length || tracks.some(track=>!track.language)) return;
       busy = true;
+      $('export').disabled = true;
+      renderExportResults('Guardando…');
       try {
-        const saved = await api(`/api/projects/${p.id}/export/local`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            language: $("language").value,
-            format: $("format").value,
-          }),
-        });
-        showExportToast(`Guardado junto al vídeo: ${saved.path.split("/").pop()}`);
+        const expected = detail.cues.map(({id,position,start,end,original,translated}) => ({id,position,start,end,original,translated}));
+        const saved = await api(`/api/projects/${p.id}/export/local-tracks`, {method:'POST',headers:{'Content-Type':'application/json','X-Studio-Local':'1'},body:JSON.stringify({format:exportState.format,tracks,expected})});
+        if (!Array.isArray(saved.results) || saved.results.length !== tracks.length || tracks.some(track => saved.results.filter(result => result && result.track === track.track && (typeof result.error === 'string' && result.error || typeof result.filename === 'string' && result.filename && typeof result.path === 'string' && result.path)).length !== 1)) throw Error('Respuesta incompleta. Comprueba la carpeta antes de reintentar.');
+        for (const result of saved.results) {
+          if (result.filename && ['original','translation','bilingual'].includes(result.track)) {
+            exportState[result.track] = false;
+            if (result.track === 'original') originalToggle.checked = false; else if (result.track === 'translation') translationToggle.checked = false; else bilingualToggle.checked = false;
+          }
+        }
+        exportState.results.push(...saved.results);
+        renderExportResults();
       } catch (error) {
-        alert(`${error.message} Puedes usar Descargar.`);
+        renderExportResults(`No se pudo confirmar el resultado: ${error.message}. Comprueba la carpeta antes de reintentar.`);
       } finally {
-        busy = false;
+        busy = false; renderExportPlan(p,cues);
       }
     };
-    $("download").onclick = async () => {
+    $('download-original').onclick = async () => {
       if (busy || !(await settleEdits())) return;
-      location.href = `/api/projects/${p.id}/export?language=${$("language").value}&format=${$("format").value}`;
+      location.href = `/api/projects/${p.id}/export?track=original&language=${encodeURIComponent(exportState.originalLanguage)}&format=${encodeURIComponent(exportState.format)}`;
+    };
+    $('download-translation').onclick = async () => {
+      if (busy || !(await settleEdits()) || !exportState.translationLanguage) return;
+      location.href = `/api/projects/${p.id}/export?track=translation&language=${encodeURIComponent(exportState.translationLanguage)}&format=${encodeURIComponent(exportState.format)}`;
+    };
+    $('download-bilingual').onclick = async () => {
+      if (busy || !(await settleEdits())) return;
+      location.href = `/api/projects/${p.id}/export?language=bilingual&format=${encodeURIComponent(exportState.format)}`;
     };
   }
   if (canTranslateCue) {
@@ -1350,22 +1467,27 @@ async function retranscribeProject(pid) {
   } catch (error) { alert(error.message); }
   finally { busy = false; }
 }
+let translationModelsRequest = 0;
 async function loadTranslationModels(pid) {
   const select = $('translation-model'), status = $('translation-model-status');
   if (!select || !status) return;
+  const request = ++translationModelsRequest;
   try {
     const models = await api('/api/text-models');
-    if ($('translation-model') !== select || detail?.project.id !== pid) return;
+    if (request !== translationModelsRequest || $('translation-model') !== select || detail?.project.id !== pid) return;
     select.innerHTML = '<option value="">Elige un modelo</option>' + models.map(model=>`<option value="${esc(model.name)}">${esc(model.name)}</option>`).join('');
-    if (translationDraft?.pid === pid && models.some(model=>model.name === translationDraft.model)) select.value = translationDraft.model;
-    const updateNotice = () => { status.textContent = isExternalModel(select.value) ? 'Servicio externo: se enviará texto a Internet y puede generar costes.' : models.length ? 'Modelo local. Los servicios externos se identifican por su proveedor.' : 'No hay modelos disponibles.'; };
+    const preferred = (translationDraft?.pid === pid && translationDraft.model) || translationPreference('model');
+    const chosen = preferred ? (models.some(model=>model.name === preferred) ? preferred : '') : models.find(model=>!isExternalModel(model.name))?.name || models[0]?.name || '';
+    if (chosen) { setSelectValue(select, chosen); if (translationDraft?.pid === pid) translationDraft.model = chosen; }
+    const updateNotice = () => { status.textContent = !select.value && preferred ? 'El modelo recordado no está disponible; selecciona otro.' : isExternalModel(select.value) ? 'Servicio externo: se enviará texto a Internet y puede generar costes.' : models.length ? 'Modelo local. Los servicios externos se identifican por su proveedor.' : 'No hay modelos disponibles.'; };
     select.addEventListener('change', updateNotice); updateNotice();
-  } catch (error) { if ($('translation-model') === select) status.textContent = `No se pudieron consultar los modelos: ${error.message}`; }
+  } catch (error) { if (request === translationModelsRequest && $('translation-model') === select) status.textContent = `No se pudieron consultar los modelos: ${error.message}`; }
 }
 async function translatePending(pid) {
   if (busy || !(await settleEdits())) return;
-  const language = $('translation-language')?.value, model = $('translation-model')?.value;
+  const language = $('translation-dialog-language')?.value || $('translation-language')?.value, model = $('translation-model')?.value;
   if (!language || !model) { alert('Elige el idioma de destino y un modelo.'); return; }
+  if (!detail.project.translation_language_known && detail.cues.some(c => (c.translated || '').trim())) { alert('Confirma primero el idioma de las traducciones existentes.'); return; }
   if (!confirmExternal([model], 'los subtítulos pendientes')) return;
   busy = true;
   try {

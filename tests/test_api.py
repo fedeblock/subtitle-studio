@@ -87,6 +87,16 @@ def test_bilingual_export_preserves_both_languages(client, queued):
     assert "Hello\nHola" in r.text
 
 
+def test_download_original_uses_selected_language_suffix_without_using_translation(client, queued):
+    pid = upload(client).json()['id']
+    with SessionLocal() as db:
+        db.add(Cue(id='download-original',project_id=pid,position=0,start=0,end=1,original='Hello',translated='Hola'))
+        db.commit()
+    response=client.get(f'/api/projects/{pid}/export?track=original&language=en&format=srt')
+    assert response.status_code == 200 and 'Hello' in response.text and 'Hola' not in response.text
+    assert 'clip.en.srt' in response.headers['content-disposition']
+
+
 def test_export_uses_target_language_text_for_non_spanish_subtitles(client, queued):
     pid=upload(client).json()['id']
     with SessionLocal() as db:
@@ -393,6 +403,47 @@ def test_retry_failed_project_and_reject_duplicate(client, queued):
     assert client.post(f"/api/projects/{pid}/retry").status_code == 200
     assert client.get(f"/api/projects/{pid}").json()["project"]["state"] == "queued"
     assert client.post(f"/api/projects/{pid}/retry").status_code == 409
+
+
+def test_external_discovery_and_selection_require_local_action(client, monkeypatch):
+    calls = []
+    def native(method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        return SimpleNamespace(json=lambda: [{'name':'openrouter:vendor/model'}] if path.endswith('/discover') else {'ok':True})
+    monkeypatch.setattr(main, 'native_request', native)
+    payload = {'provider':'openrouter','kind':'text'}
+    assert client.post('/api/external-models/discover',json=payload).status_code == 403
+    headers = {'X-Studio-Local':'1'}
+    assert client.post('/api/external-models/discover',json=payload,headers=headers).json() == [{'name':'openrouter:vendor/model'}]
+    assert client.post('/api/external-models/enable',json={'kind':'text','model':'openrouter:vendor/model'},headers=headers).json() == {'ok':True}
+    assert [call[1] for call in calls] == ['/external-models/discover','/external-models/enable']
+
+
+def test_retry_resets_completed_empty_transcription_checkpoint(client, queued):
+    from app.core import TranscriptionProgress
+    pid = upload(client).json()["id"]
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "failed"
+        db.add(TranscriptionProgress(project_id=pid, next_start=30, completed=1))
+        db.commit()
+    assert client.post(f"/api/projects/{pid}/retry").status_code == 200
+    with SessionLocal() as db:
+        checkpoint = db.get(TranscriptionProgress, pid)
+        assert (checkpoint.next_start, checkpoint.completed) == (0, 0)
+
+
+def test_retry_preserves_checkpoint_if_cues_exist(client, queued):
+    from app.core import TranscriptionProgress
+    pid = upload(client).json()["id"]
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "failed"
+        db.add(TranscriptionProgress(project_id=pid, next_start=30, completed=1))
+        db.add(Cue(id="existing-checkpoint-cue", project_id=pid, position=0, start=0, end=1, original="Hola"))
+        db.commit()
+    assert client.post(f"/api/projects/{pid}/retry").status_code == 200
+    with SessionLocal() as db:
+        checkpoint = db.get(TranscriptionProgress, pid)
+        assert (checkpoint.next_start, checkpoint.completed) == (30, 1)
 
 
 def test_retry_queue_failure_is_visible_and_keeps_media(client, queued, monkeypatch):

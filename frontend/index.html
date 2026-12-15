@@ -613,12 +613,13 @@ body:not(.home-visible) #workspace { display:flex; flex-direction:column; }
 .topbar .stage-button.current { background:#203451; border-color:#57b5fa; color:#eff4ff; }
 .topbar .stage-button.warning { color:#f0a75a; }.topbar .stage-button.warning.current { background:#2e2418; border-color:#f0a75a; }
 .stage-separator { color:#6d7f99; }.stage-summary { padding:12px 14px; background:#141e31; border:1px solid #2b3850; border-radius:10px; font-size:12px; margin-bottom:10px; }.stage-summary p { color:#94a3b8; margin:7px 0 0; }.stage-warning { color:#f0a75a; }.stage-ok { color:#73deb3; }
-.export-group { position:relative; }.export-menu { position:absolute; z-index:7; top:34px; right:0; width:320px; padding:14px; background:#141e31; border:1px solid #405473; border-radius:8px; box-shadow:0 8px 24px #0008; font-size:12px; }.export-menu[hidden] { display:none; }.export-menu p { margin:8px 0; }.export-menu #export-checks button { background:none; border:0; color:#67c3ff; padding:0; }.export-selects { display:flex; gap:8px; }.export-selects label { display:flex; flex-direction:column; gap:4px; }.export-selects select { background:#0d172a; color:#e8edf7; border:1px solid #314057; border-radius:6px; padding:5px; }.export-toast { position:fixed; z-index:15; bottom:20px; left:50%; transform:translateX(-50%); background:#163d31; border:1px solid #25664c; color:#8be2b1; border-radius:9px; padding:10px 14px; font-size:12px; }
+.export-group { position:relative; }.export-menu { position:absolute; z-index:7; top:34px; right:0; width:min(440px,calc(100vw - 24px)); max-height:calc(100vh - 65px); overflow:auto; padding:16px; background:#141e31; border:1px solid #405473; border-radius:8px; box-shadow:0 8px 24px #0008; font-size:12px; }.export-menu[hidden] { display:none; }.export-menu p { margin:8px 0; }.export-menu #export-checks button { background:none; border:0; color:#67c3ff; padding:0; }.export-track { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; padding:9px 0; border-top:1px solid #314057; }.export-track label:last-child,.export-format { display:flex; align-items:center; gap:6px; color:#c4d2e7; }.export-menu select { max-width:160px; background:#0d172a; color:#e8edf7; border:1px solid #405473; border-radius:6px; padding:5px; }.export-preview { margin-top:10px; padding:9px; border-radius:6px; background:#0d172a; overflow-wrap:anywhere; }.export-preview ul { margin:5px 0 0; padding-left:20px; }.export-downloads { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }.export-menu #export-result { overflow-wrap:anywhere; }
 .cue-filters { flex:none; display:flex; flex-wrap:wrap; gap:6px; padding:8px 12px; border-bottom:1px solid #263148; }
 .cue-search { padding:6px 12px; color:#aebdd4; font-size:12px; }.cue-search label { display:flex; align-items:center; gap:8px; }.cue-search input { flex:1; min-width:0; padding:6px 8px; color:#e8edf7; background:#0d172a; border:1px solid #314057; border-radius:6px; }
 .translation-dialog { font-size:12px; }
 .translation-dialog .translation-setup p { color:#aebdd4; margin:7px 0; }
 .translation-fields { display:flex; align-items:end; flex-wrap:wrap; gap:10px; margin:6px 0; }.translation-fields label { display:flex; flex:1 1 160px; flex-direction:column; gap:5px; color:#c4d2e7; }.translation-fields select { width:100%; min-width:0; padding:7px; border:1px solid #405473; border-radius:6px; color:#e8edf7; background:#0d172a; }.translation-setup #translate-pending { margin-top:8px; }
+.external-model-picker { margin-top:12px; border-top:1px solid #314057; padding-top:10px; font-size:12px; }.external-model-picker summary { cursor:pointer; color:#bcd8f7; }.external-model-picker [id$="-catalog"] label { display:flex; flex-direction:column; gap:5px; margin:8px 0; }.external-model-picker input,.external-model-picker [id$="-results"] { width:100%; min-width:0; padding:6px; color:#e8edf7; background:#0d172a; border:1px solid #405473; border-radius:6px; }.external-model-picker [id$="-results"] { height:110px; }
 .subtitle-table th select { max-width:130px; padding:3px 5px; border:1px solid #405473; border-radius:5px; color:#e8edf7; background:#0d172a; font-size:11px; }
 .spinner { display:inline-block; width:13px; height:13px; border:2px solid #54708f; border-top-color:#77c6ff; border-radius:50%; vertical-align:-2px; animation:spinner-rotate .8s linear infinite; }
 @keyframes spinner-rotate { to { transform:rotate(360deg); } }
@@ -661,9 +662,9 @@ body:not(.home-visible) #workspace { display:flex; flex-direction:column; }
     </div></main>
     <script src="/editor-state.js?v=cue-translate" defer></script>
     <script src="/avi-preview.js?v=1" defer></script>
-    <script src="/app.js?v=providers-1" defer></script>
+    <script src="/app.js?v=export-clarity-1" defer></script>
     <script src="/library.js?v=task-controls" defer></script>
-    <script src="/sources.js?v=providers-1" defer></script>
+    <script src="/sources.js?v=provider-catalog-1" defer></script>
     <script src="/model-ui.js?v=providers-1" defer></script>
     <script src="/focus-review.js?v=1" defer></script>
     <script src="/compare-range.js?v=providers-1" defer></script>

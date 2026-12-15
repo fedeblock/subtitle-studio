@@ -26,6 +26,8 @@ def test_translation_worker_uses_recipe_language_and_model(client, monkeypatch):
                 "action": "translate",
                 "target_language": "Romanian",
                 "translation_model": "local-model",
+                "selected_source": "asr",
+                "asr_language": "English",
             }
         )
     )
@@ -56,6 +58,7 @@ def test_translation_worker_uses_recipe_language_and_model(client, monkeypatch):
     worker.process_project(pid)
     assert sent[0]["target_language"] == "Romanian"
     assert sent[0]["model"] == "local-model"
+    assert sent[0]["source_language"] == "English"
 
 
 def test_batch_imports_matching_subtitle_then_translates_without_copying_source(
@@ -1196,3 +1199,20 @@ def test_rq_child_replaces_parent_pool_before_running_job(monkeypatch):
     instance = object.__new__(worker.ForkSafeWorker)
     instance.main_work_horse("job", "queue")
     assert events == [("dispose", {"close": False}), ("job", "job", "queue")]
+
+
+def test_external_provider_auth_failure_does_not_retry(monkeypatch):
+    calls = []
+    class Response:
+        ok = False
+        status_code = 401
+        reason = 'Unauthorized'
+        def json(self): return {'detail': 'El proveedor rechazó la clave'}
+        def close(self): pass
+    def post(*args, **kwargs):
+        calls.append(1)
+        return Response()
+    monkeypatch.setattr(worker.requests, 'post', post)
+    with pytest.raises(RuntimeError, match='proveedor rechazó la clave'):
+        worker.mac_post('/transcribe-chunk', {'model': 'elevenlabs:scribe_v3'})
+    assert len(calls) == 1

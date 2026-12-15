@@ -3,8 +3,10 @@ import time
 import pathlib
 import json
 import re
+import math
 import anyio
 import httpx
+from urllib.parse import quote
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, UploadFile, File, HTTPException, Query, Request
 from fastapi.responses import (
@@ -69,6 +71,12 @@ def as_project(p, db=None):
         ]
     }
     info = reference(p.id) if p.filename == "source.json" else {}
+    source_language = None
+    if info.get('selected_source') == 'asr':
+        source_language = info.get('asr_language') or (p.language if p.language != 'auto' else None)
+    else:
+        chosen = next((item for item in info.get('subtitles', []) if item.get('id') == info.get('selected_source')), None)
+        source_language = chosen.get('language') if chosen else None
     name = pathlib.Path(p.name).stem
     episode = re.search(
         r"(?i)(?:\b|[._ -])s(\d{1,2})e(\d{1,3})\b|(?:\b|[._ -])(\d{1,2})x(\d{1,3})\b",
@@ -128,6 +136,9 @@ def as_project(p, db=None):
         year=int(year.group(1)) if year and not episode else None,
         counts=counts,
         source_kind="reference" if p.filename == "source.json" else "copy",
+        source_basename=pathlib.Path(info.get('path') or p.name.split(' · nueva transcripción')[0]).name,
+        source_directory=str(pathlib.Path(info['path']).parent) if info.get('path') else None,
+        source_language=source_language,
         preview_kind="avi" if pathlib.Path(info.get("path") or p.filename).suffix.lower() == ".avi" else None,
         subtitle_options=[
             {
@@ -1482,6 +1493,12 @@ def retry_project(pid: str):
         path = pathlib.Path(DATA) / pid / p.filename
         if not path.is_file():
             raise HTTPException(409, "Falta el archivo original")
+        checkpoint = db.get(TranscriptionProgress, pid)
+        if checkpoint and checkpoint.completed and not db.scalar(
+            select(Cue.id).where(Cue.project_id == pid).limit(1)
+        ):
+            checkpoint.next_start = 0
+            checkpoint.completed = 0
         p.state = "queued"
         p.error = ""
         p.progress = 0
@@ -1858,6 +1875,28 @@ def available_external_models(kind: Literal["text", "asr"]):
     return native_request("GET", f"/external-models/{kind}", timeout=(5, 15)).json()
 
 
+class ExternalDiscoveryRequest(BaseModel):
+    provider: Literal['openai', 'openrouter', 'elevenlabs']
+    kind: Literal['text', 'asr']
+
+
+class ExternalEnableRequest(BaseModel):
+    kind: Literal['text', 'asr']
+    model: str = Field(min_length=1, max_length=200)
+
+
+@app.post('/api/external-models/discover')
+def discover_external_models(body: ExternalDiscoveryRequest, request: Request):
+    require_local_action(request)
+    return native_request('POST', '/external-models/discover', json=body.model_dump(), timeout=(5, 45)).json()
+
+
+@app.post('/api/external-models/enable')
+def enable_external_model(body: ExternalEnableRequest, request: Request):
+    require_local_action(request)
+    return native_request('POST', '/external-models/enable', json=body.model_dump(), timeout=(5, 15)).json()
+
+
 @app.get("/api/ollama/asr-models")
 def available_ollama_asr_models():
     return native_request("GET", "/ollama/asr-models", timeout=(5, 60)).json()
@@ -2071,6 +2110,62 @@ class LocalExportRequest(BaseModel):
     format: Literal["srt", "vtt"] = "srt"
 
 
+class ExportTrack(BaseModel):
+    track: Literal['original', 'translation', 'bilingual']
+    language: Literal['es', 'ro', 'en', 'pt', 'fr', 'it', 'de', 'nl', 'ja', 'zh', 'original', 'bilingual']
+
+
+class ExportTracksRequest(BaseModel):
+    format: Literal['srt', 'vtt'] = 'srt'
+    tracks: list[ExportTrack] = Field(min_length=1, max_length=3)
+    expected: list[dict] | None = None
+
+
+@app.post('/api/projects/{pid}/export/local-tracks')
+def export_local_tracks(pid: str, body: ExportTracksRequest, request: Request):
+    require_local_action(request)
+    if len({item.track for item in body.tracks}) != len(body.tracks):
+        raise HTTPException(422, 'Cada pista solo puede seleccionarse una vez')
+    with SessionLocal() as db:
+        project = db.get(Project, pid)
+        if not project:
+            raise HTTPException(404)
+        require_visible(db, pid)
+        if project.filename != 'source.json':
+            raise HTTPException(409, 'El proyecto no conserva la ubicación del vídeo; usa Descargar')
+        if project.state not in ('ready', 'failed', 'cancelled'):
+            raise HTTPException(409, 'Espera a que termine el procesamiento')
+        cues = db.scalars(select(Cue).where(Cue.project_id == pid).order_by(Cue.position)).all()
+        current = [{key:getattr(cue,key) for key in ('id','position','start','end','original','translated')} for cue in cues]
+        if body.expected is not None and body.expected != current:
+            raise HTTPException(409, 'Los subtítulos cambiaron; vuelve a abrir Exportar antes de guardar')
+        info = reference(pid)
+        target_codes = {'Spanish':'es','Romanian':'ro','English':'en','Portuguese':'pt','French':'fr','Italian':'it','German':'de','Dutch':'nl','Japanese':'ja','Chinese':'zh'}
+        known_target = target_codes.get(info.get('target_language'))
+        contents = []
+        for item in body.tracks:
+            if item.track == 'bilingual' and item.language != 'bilingual' or item.track != 'bilingual' and item.language == 'bilingual':
+                raise HTTPException(422, 'El nombre no corresponde a la pista bilingüe')
+            if item.track == 'translation' and (item.language == 'original' or known_target and item.language != known_target):
+                raise HTTPException(409, 'Indica el idioma correcto de la traducción')
+            field = 'original' if item.track == 'original' else 'translated'
+            if item.track == 'bilingual': field = 'original'
+            if not any((getattr(cue, field) or '').strip() for cue in cues):
+                raise HTTPException(409, 'No hay texto en una de las pistas seleccionadas')
+            relevant = [cue for cue in cues if (getattr(cue, field) or '').strip()]
+            if any(not math.isfinite(cue.start) or not math.isfinite(cue.end) or cue.start < 0 or cue.end <= cue.start for cue in relevant):
+                raise HTTPException(409, 'Hay segmentos con tiempos inválidos; corrígelos antes de exportar')
+            contents.append(export(cues, 'original' if item.track == 'original' else item.language, body.format == 'vtt'))
+    results = []
+    for item, content in zip(body.tracks, contents):
+        try:
+            result = native_request('POST', '/files/export', json={'project_id': pid, 'content': content, 'language': item.language, 'format': body.format}).json()
+            results.append({'track': item.track, **result})
+        except HTTPException as exc:
+            results.append({'track': item.track, 'error': str(exc.detail), 'uncertain': exc.status_code >= 500})
+    return {'results': results}
+
+
 @app.post("/api/projects/{pid}/export/local")
 def export_local(pid: str, body: LocalExportRequest):
     with SessionLocal() as db:
@@ -2103,7 +2198,10 @@ def get_export(
     pid: str,
     language: str = Query("es", pattern="^(es|ro|en|pt|fr|it|de|nl|ja|zh|original|bilingual)$"),
     format: str = Query("srt", pattern="^(srt|vtt)$"),
+    track: Literal['original', 'translation'] | None = None,
 ):
+    if track == 'translation' and language in ('original', 'bilingual'):
+        raise HTTPException(422, 'Indica el idioma de la traducción')
     with SessionLocal() as db:
         p = db.get(Project, pid)
         if not p:
@@ -2111,11 +2209,14 @@ def get_export(
         cues = db.scalars(
             select(Cue).where(Cue.project_id == pid).order_by(Cue.position)
         ).all()
-        content = export(cues, language, format == "vtt")
+        content = export(cues, 'original' if track == 'original' else language, format == "vtt")
+        info = reference(pid) if p.filename == 'source.json' else {}
+        basename = pathlib.Path(info.get('path') or p.name.split(' · nueva transcripción')[0]).stem
+        filename = f'{basename}.{language}.{format}'
         return PlainTextResponse(
             content,
             media_type="text/vtt" if format == "vtt" else "text/plain",
             headers={
-                "Content-Disposition": f'attachment; filename="{pid}.{language}.{format}"'
+                "Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
             },
         )

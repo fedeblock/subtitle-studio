@@ -167,8 +167,6 @@ test('export menu checks translations and unresolved review before saving', asyn
   evaluate(c, `detail={project:{id:'p',name:'clip',state:'ready',source_kind:'reference',audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hola',translated:'',flag:'repeat',flag_resolved:false}]};selected='p';renderWorkspace()`);
   c.document.getElementById('export-toggle').click();
   assert.equal(c.document.getElementById('export-menu').hidden,false);
-  c.document.getElementById('language').value='es';
-  c.document.getElementById('language').onchange();
   assert.match(c.document.getElementById('export-checks').textContent,/1 sin traducir/);
   assert.match(c.document.getElementById('export-checks').textContent,/1 dudosos sin revisar/);
   await c.document.getElementById('export-show-untranslated').onclick();
@@ -178,10 +176,57 @@ test('export menu checks translations and unresolved review before saving', asyn
 
 test('export uses the project target language rather than labeling every translation Spanish', () => {
   const c=domSetup();
-  evaluate(c, `detail={project:{id:'p',name:'clip',state:'ready',source_kind:'reference',target_language:'Romanian',audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hello',translated:'Bună'}]};selected='p';renderWorkspace()`);
-  const option=c.document.querySelector('#language option[value="ro"]');
+  evaluate(c, `detail={project:{id:'p',name:'clip',state:'ready',source_kind:'reference',target_language:'Romanian',translation_language_known:true,audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hello',translated:'Bună'}]};selected='p';renderWorkspace()`);
+  const option=c.document.querySelector('#export-translation-language option[value="ro"]');
   assert.ok(option);
   assert.match(option.textContent,/Rumano/);
+  assert.equal(c.document.getElementById('export-translation-language').value,'ro');
+});
+
+test('export offers original and translation together and shows actual saved filenames', async () => {
+  const c=domSetup(),doc=c.document,calls=[];
+  evaluate(c, `detail={project:{id:'p',name:'Movie.mp4',source_basename:'Movie.mp4',state:'ready',source_kind:'reference',source_language:'English',target_language:'Spanish',translation_language_known:true,audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hello',translated:'Hola'}]};selected='p';renderWorkspace()`);
+  c.api=async (url,options)=>{calls.push({url,options});return {results:[{track:'original',filename:'Movie.en.srt',path:'/films/Movie.en.srt'},{track:'translation',filename:'Movie.es (1).srt',path:'/films/Movie.es (1).srt'}]}};
+  doc.getElementById('export-toggle').click();
+  assert.ok(doc.getElementById('export-original').checked);
+  assert.ok(doc.getElementById('export-translation').checked);
+  assert.match(doc.getElementById('export-preview').textContent,/Movie\.en\.srt/);
+  assert.match(doc.getElementById('export-preview').textContent,/Movie\.es\.srt/);
+  await doc.getElementById('export').onclick();
+  const body=JSON.parse(calls.find(x=>x.url.endsWith('/export/local-tracks')).options.body);
+  assert.deepEqual(body.tracks,[{track:'original',language:'en'},{track:'translation',language:'es'}]);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.en\.srt/);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.es \(1\)\.srt/);
+  assert.match(doc.getElementById('export-result').textContent,/\/films/);
+});
+
+test('export does not invent an unknown translation language and explains partial results', () => {
+  const c=domSetup(),doc=c.document;
+  evaluate(c, `detail={project:{id:'p',name:'Movie.mp4',state:'ready',source_kind:'reference',audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hi',translated:'Hola'},{id:'b',position:1,start:2,end:3,original:'Bye',translated:''}]};selected='p';renderWorkspace()`);
+  doc.getElementById('export-toggle').click();
+  assert.equal(doc.getElementById('export-translation-language').value,'');
+  assert.match(doc.getElementById('export-checks').textContent,/1 sin traducir/);
+  assert.equal(doc.getElementById('export').disabled,true);
+});
+
+test('a partial export retains the receipt and retries only the failed track', async () => {
+  const c=domSetup(),doc=c.document,calls=[];
+  evaluate(c, `detail={project:{id:'p',name:'Movie.mp4',state:'ready',source_kind:'reference',source_language:'English',target_language:'Spanish',translation_language_known:true,audio_tracks:[]},cues:[{id:'a',position:0,start:1,end:2,original:'Hello',translated:'Hola'}]};selected='p';renderWorkspace()`);
+  c.api=async (url,options)=>{
+    calls.push(JSON.parse(options.body));
+    if(calls.length===1)return {results:[{track:'original',filename:'Movie.en.srt',path:'/films/Movie.en.srt'},{track:'translation',error:'Permiso denegado'}]};
+    return {results:[{track:'translation',filename:'Movie.es.srt',path:'/films/Movie.es.srt'}]};
+  };
+  doc.getElementById('export-toggle').click();
+  await doc.getElementById('export').onclick();
+  assert.equal(doc.getElementById('export-original').checked,false);
+  assert.equal(doc.getElementById('export-translation').checked,true);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.en\.srt/);
+  assert.match(doc.getElementById('export-result').textContent,/Permiso denegado/);
+  await doc.getElementById('export').onclick();
+  assert.deepEqual(calls[1].tracks,[{track:'translation',language:'es'}]);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.en\.srt/);
+  assert.match(doc.getElementById('export-result').textContent,/Movie\.es\.srt/);
 });
 
 test('range comparison applies only selected translations after review', async () => {
@@ -246,7 +291,7 @@ test('improvement proposals require explicit acceptance in the editor', () => {
   assert.ok(c.document.querySelector('[data-proposal="accept"]'));
   assert.ok(c.document.querySelector('[data-proposal="reject"]'));
   assert.ok(c.document.getElementById('accept-proposals'));
-  assert.ok(c.document.querySelector('#language option[value="bilingual"]'));
+  assert.ok(c.document.getElementById('export-bilingual'));
 });
 
 test('completed transcription chunks allow text edits while later chunks run', () => {
@@ -286,6 +331,12 @@ test('retranscription preserves the original and opens a new ASR draft', async (
   assert.equal(c.opened,'new');
   const html = evaluate(c, `sourceChoices({prefer_asr:true,subtitle_options:[{id:'s',label:'sub.srt',supported:true}]})`);
   assert.match(html, /value="asr" checked/);
+});
+
+test('a failed transcription with no cues can choose a model again', () => {
+  const c = domSetup();
+  evaluate(c, `detail={project:{id:'p',name:'video.mp4',state:'failed',error:'No se detectaron subtítulos válidos',source_kind:'reference',audio_tracks:[]},cues:[]};selected='p';renderWorkspace()`);
+  assert.match(c.document.getElementById('retranscribe').textContent, /Elegir.*transcripci/i);
 });
 
 test('new transcription explains preservation and retains language and model', () => {
@@ -370,8 +421,8 @@ test("workspace modes preserve editing and lock active or trashed projects", () 
   assert.equal(evaluate(c,"workspaceMode({state:'ready',action:'view'},[{id:'1'}],false)"),'editable');
   assert.equal(evaluate(c,"workspaceMode({state:'translating'},[{id:'1'}],false)"),'locked');
   assert.equal(evaluate(c,"workspaceMode({state:'ready'},[{id:'1'}],true)"),'locked');
-  assert.equal(evaluate(c,"defaultExportLanguage([{translated:''}])"),'original');
-  assert.equal(evaluate(c,"defaultExportLanguage([{translated:'hola'}])"),'es');
+  assert.equal(evaluate(c,"initialExportState({},[{original:'Hi',translated:''}]).original"),true);
+  assert.equal(evaluate(c,"initialExportState({},[{original:'Hi',translated:'hola'}]).translation"),true);
 });
 test('task feedback reports real saved progress and avoids invented percentages', () => {
   const c=domSetup(), doc=c.document;
@@ -1330,16 +1381,115 @@ test('translation stage lets the user choose destination and model before starti
   const model=doc.getElementById('translation-model');
   language.querySelector('option[selected]')?.removeAttribute('selected');
   language.querySelector('option[value="Romanian"]').setAttribute('selected','');
-  model.querySelector('option[value="second:model"]').setAttribute('selected','');
+  language.onchange({target:language});
+  model.querySelector('option[value="second:model"]').selected = true;
   await doc.getElementById('translate-pending').onclick();
   const sent=JSON.parse(calls.find(([url])=>url.endsWith('/translate'))[1].body);
   assert.deepEqual(sent,{target_language:'Romanian',model:'second:model'});
+});
+
+test('translation dialog offers Spanish by default and keeps language controls in sync', () => {
+  const c=editorSetup(),doc=c.document;
+  evaluate(c,"currentStage='translate';renderWorkspace()");
+  const header=doc.getElementById('translation-language'), modal=doc.getElementById('translation-dialog-language');
+  assert.ok(modal);
+  assert.equal(header.value,'Spanish');
+  assert.equal(modal.value,'Spanish');
+  modal.querySelector('option[selected]')?.removeAttribute('selected');
+  modal.querySelector('option[value="English"]').setAttribute('selected','');
+  modal.onchange({target:modal});
+  assert.equal(header.value,'English');
+  header.querySelector('option[selected]')?.removeAttribute('selected');
+  header.querySelector('option[value="French"]').setAttribute('selected','');
+  header.onchange({target:header});
+  assert.equal(modal.value,'French');
+});
+
+test('existing translations of unknown language require explicit identification', () => {
+  const c=editorSetup(),doc=c.document;
+  evaluate(c,"detail.cues[0].translated='Bună';currentStage='translate';renderWorkspace()");
+  assert.equal(doc.getElementById('translation-dialog-language').value,'');
+  assert.ok(doc.getElementById('confirm-translation-language'));
+});
+
+test('translation dialog defaults to an available local model and remembers a choice', async () => {
+  const c=editorSetup(),doc=c.document,storage={};
+  c.window.localStorage={getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v};
+  c.api=async url => url==='/api/text-models' ? [{name:'openai:paid'}, {name:'local:latest'}] : {};
+  evaluate(c,"currentStage='translate';renderWorkspace()");
+  await evaluate(c,"loadTranslationModels('a')");
+  const model=doc.getElementById('translation-model');
+  assert.equal(model.value,'local:latest');
+  model.querySelector('option[selected]')?.removeAttribute('selected');
+  model.querySelector('option[value="openai:paid"]').setAttribute('selected','');
+  model.onchange();
+  assert.equal(storage['ss2-translation-model'],'openai:paid');
+});
+
+test('translation preferences apply only to new translations and unavailable models are not replaced silently', async () => {
+  const c=editorSetup(),doc=c.document;
+  c.window.localStorage={getItem:k=>({'ss2-translation-language':'French','ss2-translation-model':'openai:missing'}[k]||null),setItem:()=>{}};
+  c.api=async url => url==='/api/text-models' ? [{name:'openrouter:paid'}] : {};
+  evaluate(c,"translationDraft=null;currentStage='translate';renderWorkspace()");
+  await evaluate(c,"loadTranslationModels('a')");
+  assert.equal(doc.getElementById('translation-dialog-language').value,'French');
+  assert.ok(!doc.getElementById('translation-model').value);
+  assert.match(doc.getElementById('translation-model-status').textContent,/no está disponible/i);
+  evaluate(c,"translationDraft=null;detail.cues[0].translated='Un texte';renderWorkspace()");
+  assert.equal(doc.getElementById('translation-dialog-language').value,'');
+});
+
+test('translation dialog discovers provider models and enables the chosen one', async () => {
+  const c=editorSetup(),doc=c.document,calls=[];
+  c.api=async (url,options)=>{
+    calls.push({url,options});
+    if(url.endsWith('/discover')) return [{name:'openrouter:vendor/new',label:'New',provider:'openrouter'}];
+    if(url==='/api/text-models') return calls.some(call=>call.url.endsWith('/enable')) ? [{name:'openrouter:vendor/new'}] : [];
+    return {ok:true};
+  };
+  evaluate(c,"currentStage='translate';renderWorkspace()");
+  const provider=doc.getElementById('external-text-provider');
+  provider.querySelector('option[value="openrouter"]').selected=true;
+  await doc.getElementById('external-text-search').onclick();
+  const option=doc.querySelector('#external-text-results option[value="openrouter:vendor/new"]');
+  assert.ok(option);
+  option.selected=true;
+  await doc.getElementById('external-text-enable').onclick();
+  const enabled=JSON.parse(calls.find(call=>call.url.endsWith('/enable')).options.body);
+  assert.deepEqual(enabled,{kind:'text',model:'openrouter:vendor/new'});
+  assert.equal(doc.getElementById('translation-model').value,'openrouter:vendor/new');
+});
+
+test('the ASR selector also offers provider model discovery', () => {
+  const c=domSetup();
+  evaluate(c, "detail={project:{id:'p',name:'clip',state:'draft',source_kind:'reference',audio_tracks:[],subtitle_options:[]},cues:[]};selected='p';renderWorkspace()");
+  assert.ok(c.document.getElementById('external-asr-search'));
+  assert.ok(c.document.querySelector('#external-asr-provider option[value="elevenlabs"]'));
+});
+
+test('adding a provider speech model makes it selectable without starting transcription', async () => {
+  const c=domSetup(),doc=c.document,calls=[];
+  c.api=async (url,options)=>{
+    calls.push({url,options});
+    if(url.endsWith('/discover')) return [{name:'elevenlabs:scribe_v2',label:'Scribe v2'}];
+    if(url==='/api/external-models/asr') return calls.some(call=>call.url.endsWith('/enable')) ? [{name:'elevenlabs:scribe_v2'}] : [];
+    if(url==='/api/ollama/asr-models') return [];
+    return {ok:true};
+  };
+  evaluate(c, "detail={project:{id:'p',name:'clip',state:'draft',source_kind:'reference',audio_tracks:[],subtitle_options:[]},cues:[]};selected='p';renderWorkspace()");
+  doc.querySelector('#external-asr-provider option[value="elevenlabs"]').selected=true;
+  await doc.getElementById('external-asr-search').onclick();
+  doc.querySelector('#external-asr-results option[value="elevenlabs:scribe_v2"]').selected=true;
+  await doc.getElementById('external-asr-enable').onclick();
+  assert.equal(doc.getElementById('asr-model').value,'elevenlabs:scribe_v2');
+  assert.ok(!calls.some(call=>call.url.endsWith('/start')));
 });
 
 test('translation stage explains when an existing destination is locked', () => {
   const c=editorSetup(),doc=c.document;
   evaluate(c,"detail.project.target_language='Romanian';detail.project.translation_language_known=true;detail.cues[0].translated='Bună';currentStage='translate';renderWorkspace()");
   assert.ok(doc.getElementById('translation-language').hasAttribute('disabled'));
+  assert.ok(doc.getElementById('translation-dialog-language').hasAttribute('disabled'));
   assert.match(doc.getElementById('stage-panel').textContent,/ya hay traducciones/i);
 });
 
@@ -1355,7 +1505,8 @@ test('existing translations can have their language identified without starting 
   c.api=async (url,opts)=>{calls.push([url,opts]); if(url==='/api/ollama/models')return []; return {target_language:'Romanian'};};
   evaluate(c,"detail.cues[0].translated='Bună';currentStage='translate';renderWorkspace()");
   const select=doc.getElementById('translation-language');
-  select.querySelector('option[value="Romanian"]').setAttribute('selected','');
+  select.querySelector('option[value="Romanian"]').selected = true;
+  select.onchange({target:select});
   await doc.getElementById('confirm-translation-language').onclick();
   assert.equal(JSON.parse(calls.find(([url])=>url.endsWith('/translation-language'))[1].body).target_language,'Romanian');
   assert.equal(evaluate(c,'detail.project.translation_language_known'),true);
@@ -1394,8 +1545,8 @@ test('one click translates the segment into the column language', async () => {
   const c=editorSetup(), calls=[];
   c.api=async (url,opts)=>{calls.push([url,opts]); if(url.endsWith('/translate')) return {text:'Salut'}; return {id:'c1',position:0,...JSON.parse(opts.body)};};
   const language=c.document.getElementById('translation-language');
-  language.querySelector('option[value="French"]').setAttribute('selected','');
-  language.onchange();
+  language.querySelector('option[value="French"]').selected = true;
+  language.onchange({target:language});
   await c.document.querySelector('.cue-translate-direct').onclick();
   assert.equal(JSON.parse(calls.find(([url])=>url.endsWith('/translate'))[1].body).target_language,'French');
 });

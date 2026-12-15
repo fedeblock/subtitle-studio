@@ -193,6 +193,8 @@ def process_project(pid):
             first = batch[0][0]
             context = " ".join(originals[max(0, first - 3) : first])
             payload = {"texts": part, "context": context}
+            if info.get("selected_source") == "asr" and info.get("asr_language"):
+                payload["source_language"] = info["asr_language"]
             if info.get("target_language"):
                 payload["target_language"] = info["target_language"]
             if info.get("translation_model"):
