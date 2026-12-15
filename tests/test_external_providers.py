@@ -76,6 +76,67 @@ def test_http_errors_do_not_include_secrets_or_response_body(monkeypatch):
             return SimpleNamespace(status_code=401, text='secret-test-key')
         def close(self): pass
     monkeypatch.setattr(providers.requests, 'Session', Session)
-    with pytest.raises(ValueError, match='HTTP 401') as error:
+    with pytest.raises(providers.ExternalProviderError, match='HTTP 401') as error:
         providers.post('https://api.openai.com/v1/chat/completions', headers={'Authorization': 'secret-test-key'})
     assert 'secret-test-key' not in str(error.value)
+
+
+def test_external_401_exposes_safe_permission_code_and_status(monkeypatch):
+    class Session:
+        trust_env = True
+        def post(self, url, **kwargs):
+            return SimpleNamespace(status_code=401, json=lambda: {'detail': {'status': 'missing_permissions', 'message': 'sensitive body'}})
+        def close(self): pass
+    monkeypatch.setattr(providers.requests, 'Session', Session)
+    with pytest.raises(Exception) as error:
+        providers.post('https://api.elevenlabs.io/v1/speech-to-text', headers={'xi-api-key': 'secret-test-key'})
+    assert getattr(error.value, 'status_code', None) == 401
+    assert 'permiso' in str(error.value).lower()
+    assert 'secret-test-key' not in str(error.value)
+    assert 'sensitive body' not in str(error.value)
+
+
+def test_provider_error_preserves_rate_limit_and_never_exposes_unknown_body(monkeypatch):
+    class Session:
+        trust_env = True
+        def post(self, url, **kwargs):
+            return SimpleNamespace(status_code=429, json=lambda: {'error': {'code': ['unexpected'], 'message': 'sensitive body'}})
+        def close(self): pass
+    monkeypatch.setattr(providers.requests, 'Session', Session)
+    with pytest.raises(providers.ExternalProviderError) as error:
+        providers.post('https://api.openai.com/v1/chat/completions', headers={'Authorization': 'secret-test-key'})
+    assert error.value.status_code == 429
+    assert 'sensitive body' not in str(error.value)
+    assert 'secret-test-key' not in str(error.value)
+
+
+def test_quota_error_includes_only_credit_counts_not_provider_message():
+    response = SimpleNamespace(status_code=401, json=lambda: {'detail': {'status': 'quota_exceeded', 'message': 'This request exceeds your quota of 50. You have 12 credits remaining, while 30 credits are required for this request. SECRET'}})
+    error = providers.provider_error(response)
+    assert '12' in str(error) and '30' in str(error)
+    assert 'SECRET' not in str(error)
+
+
+def test_model_refusal_is_distinguished_from_invalid_json(monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key')
+    monkeypatch.setattr(providers, 'post', lambda *args, **kwargs: {'choices': [{'finish_reason': 'content_filter', 'message': {'content': None, 'refusal': 'private response'}}]})
+    with pytest.raises(providers.ExternalProviderError) as error:
+        providers.complete('openrouter:openai/gpt-4o-mini', 'synthetic')
+    assert error.value.status_code == 422
+    assert 'rechaz' in str(error.value).lower()
+    assert 'private response' not in str(error.value)
+
+
+def test_http_success_with_provider_error_preserves_rate_limit(monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key')
+    monkeypatch.setattr(providers, 'post', lambda *args, **kwargs: {'error': {'code': 429, 'message': 'sensitive body'}})
+    with pytest.raises(providers.ExternalProviderError) as error:
+        providers.complete('openrouter:openai/gpt-4o-mini', 'synthetic')
+    assert error.value.status_code == 429
+    assert 'sensitive body' not in str(error.value)
+
+
+def test_json_wrapped_in_code_fence_is_accepted(monkeypatch):
+    monkeypatch.setenv('OPENROUTER_API_KEY', 'test-key')
+    monkeypatch.setattr(providers, 'post', lambda *args, **kwargs: {'choices': [{'finish_reason': 'stop', 'message': {'content': '```json\n{"1":"Hola"}\n```'}}]})
+    assert providers.complete('openrouter:openai/gpt-4o-mini', 'synthetic') == {'1': 'Hola'}

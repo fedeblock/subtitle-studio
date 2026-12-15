@@ -748,3 +748,52 @@ def test_avi_preview_transcodes_only_requested_window(gateway, monkeypatch, tmp_
     assert seen == [(source, 20, 10)]
     assert gateway.get(f'/files/{pid}/preview-segment?start=60', headers=headers).status_code == 416
     assert source.read_bytes() == b'original'
+
+
+def test_external_asr_auth_error_is_not_converted_to_retryable_502(gateway, monkeypatch, tmp_path):
+    from external_providers import ExternalProviderError
+    monkeypatch.setattr(server, 'resolve_source', lambda pid: tmp_path / 'clip.mp4')
+    monkeypatch.setattr(server, 'external_catalog', lambda kind: [{'name': 'elevenlabs:scribe_v3'}])
+    def fail(*args, **kwargs):
+        raise ExternalProviderError(401, 'Faltan permisos para este servicio')
+    monkeypatch.setattr(server.app.state.asr, 'transcribe_chunk', fail)
+    response = gateway.post('/transcribe-chunk', headers={'X-Worker-Token': server.TOKEN}, json={'project_id': str(uuid.uuid4()), 'segment_start': 0, 'model': 'elevenlabs:scribe_v3'})
+    assert response.status_code == 401
+    assert 'permisos' in response.json()['detail']
+
+
+def test_external_translation_auth_error_is_not_split_into_billable_requests(gateway, monkeypatch):
+    from external_providers import ExternalProviderError
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise ExternalProviderError(401, 'Clave o permisos incorrectos')
+    monkeypatch.setattr(server, 'model_subtitles', fail)
+    response = gateway.post('/translate', headers={'X-Worker-Token': server.TOKEN}, json={'texts': ['Uno', 'Dos'], 'target_language': 'Spanish', 'model': 'openai:test'})
+    assert response.status_code == 401
+    assert len(calls) == 1
+
+
+def test_external_improvement_auth_error_is_not_retried_as_server_failure(gateway, monkeypatch):
+    from external_providers import ExternalProviderError
+    monkeypatch.setattr(server, 'all_text_models', lambda: [{'name': 'openrouter:test'}])
+    calls = []
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise ExternalProviderError(401, 'Clave o permisos incorrectos')
+    monkeypatch.setattr(server, 'model_subtitles', fail)
+    response = gateway.post('/improve', headers={'X-Worker-Token': server.TOKEN}, json={'texts': ['Uno', 'Dos'], 'model': 'openrouter:test'})
+    assert response.status_code == 401
+    assert len(calls) == 1
+
+
+def test_external_format_failure_is_nonretryable_after_single_entry_fallback(gateway, monkeypatch):
+    calls=[]
+    def fail(texts, *args, **kwargs):
+        calls.append(len(texts))
+        raise ValueError('Respuesta JSON inválida')
+    monkeypatch.setattr(server, 'model_subtitles', fail)
+    response=gateway.post('/translate', headers={'X-Worker-Token':server.TOKEN}, json={'texts':['uno','dos'], 'target_language':'Spanish', 'model':'openrouter:openai/gpt-4o-mini'})
+    assert calls == [2,1]
+    assert response.status_code == 422
+    assert 'JSON' in response.json()['detail']

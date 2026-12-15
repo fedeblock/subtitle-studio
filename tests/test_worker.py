@@ -1196,3 +1196,20 @@ def test_rq_child_replaces_parent_pool_before_running_job(monkeypatch):
     instance = object.__new__(worker.ForkSafeWorker)
     instance.main_work_horse("job", "queue")
     assert events == [("dispose", {"close": False}), ("job", "job", "queue")]
+
+
+def test_external_provider_auth_failure_does_not_retry(monkeypatch):
+    calls = []
+    class Response:
+        ok = False
+        status_code = 401
+        reason = 'Unauthorized'
+        def json(self): return {'detail': 'El proveedor rechazó la clave'}
+        def close(self): pass
+    def post(*args, **kwargs):
+        calls.append(1)
+        return Response()
+    monkeypatch.setattr(worker.requests, 'post', post)
+    with pytest.raises(RuntimeError, match='proveedor rechazó la clave'):
+        worker.mac_post('/transcribe-chunk', {'model': 'elevenlabs:scribe_v3'})
+    assert len(calls) == 1

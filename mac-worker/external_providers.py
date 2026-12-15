@@ -5,6 +5,7 @@ import io
 import json
 import math
 import os
+import re
 import wave
 
 import requests
@@ -46,6 +47,42 @@ def credential(provider, kind, model):
     return os.environ[config[provider][0]].strip()
 
 
+class ExternalProviderError(Exception):
+    """A provider failure with a safe message and retry-relevant status."""
+
+    def __init__(self, status_code, message):
+        self.status_code = status_code
+        super().__init__(message)
+
+
+def provider_error(response):
+    status = response.status_code
+    code = None
+    provider_message = ''
+    try:
+        data = response.json()
+        error = data.get('detail') or data.get('error') or {}
+        if isinstance(error, dict):
+            code = error.get('status') or error.get('code') or error.get('type')
+            provider_message = error.get('message') if isinstance(error.get('message'), str) else ''
+    except (AttributeError, TypeError, ValueError):
+        pass
+    messages = {
+        'missing_permissions': 'La clave no tiene el permiso necesario para esta operación',
+        'insufficient_permissions': 'La clave no tiene el permiso necesario para esta operación',
+        'invalid_api_key': 'El proveedor rechazó la clave API',
+        'missing_api_key': 'El proveedor no recibió una clave API válida',
+        'quota_exceeded': 'El proveedor informa que no hay cuota suficiente',
+    }
+    message = messages.get(code, 'El proveedor externo rechazó la solicitud') if isinstance(code, str) else 'El proveedor externo rechazó la solicitud'
+    if code == 'quota_exceeded':
+        remaining = re.search(r'\b([0-9][0-9,]*) credits? remaining\b', provider_message, re.I)
+        required = re.search(r'\b([0-9][0-9,]*) credits? (?:are )?required\b', provider_message, re.I)
+        if remaining and required:
+            message += f'; el proveedor indica {remaining.group(1)} créditos restantes y {required.group(1)} necesarios'
+    return ExternalProviderError(status if 400 <= status <= 599 else 502, f'{message} (HTTP {status})')
+
+
 def post(url, *, headers, **kwargs):
     # Redirects are forbidden so that credentials and user content stay at the chosen origin.
     session = requests.Session()
@@ -53,13 +90,13 @@ def post(url, *, headers, **kwargs):
     try:
         response = session.post(url, headers=headers, timeout=(15, 900), allow_redirects=False, **kwargs)
         if not 200 <= response.status_code < 300:
-            raise ValueError(f'El proveedor externo respondió HTTP {response.status_code}')
+            raise provider_error(response)
         result = response.json()
         if not isinstance(result, dict):
             raise ValueError('Respuesta inválida del proveedor externo')
         return result
     except requests.RequestException as exc:
-        raise ValueError(f'No se pudo conectar con el proveedor externo ({type(exc).__name__})') from exc
+        raise ExternalProviderError(502, f'No se pudo conectar con el proveedor externo ({type(exc).__name__})') from exc
     finally:
         session.close()
 
@@ -75,9 +112,36 @@ def complete(model, prompt):
                      {'role': 'user', 'content': prompt}],
         'response_format': {'type': 'json_object'},
     })
+    def embedded_error(error):
+        code = error.get('code') if isinstance(error, dict) else None
+        status = code if isinstance(code, int) and not isinstance(code, bool) and 400 <= code <= 599 else 502
+        return ExternalProviderError(status, f'El proveedor no pudo completar la respuesta (HTTP {status})')
+
+    if result.get('error'):
+        raise embedded_error(result['error'])
+    choices = result.get('choices')
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError('El proveedor no devolvió ninguna respuesta de traducción')
+    choice = choices[0]
+    if choice.get('error') or choice.get('finish_reason') == 'error':
+        raise embedded_error(choice.get('error'))
+    message = choice.get('message')
+    if not isinstance(message, dict):
+        raise ValueError('El proveedor devolvió un mensaje de traducción inválido')
+    if message.get('refusal') or choice.get('finish_reason') == 'content_filter':
+        raise ExternalProviderError(422, 'El modelo rechazó la solicitud de traducción')
+    if choice.get('finish_reason') == 'length':
+        raise ValueError('El proveedor devolvió una traducción incompleta')
+    content = message.get('content')
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError('El proveedor devolvió una traducción vacía')
+    content = content.strip()
+    fenced = re.fullmatch(r'```(?:json)?\s*\n(.*?)\n```', content, flags=re.IGNORECASE | re.DOTALL)
+    if fenced:
+        content = fenced.group(1).strip()
     try:
-        return json.loads(result['choices'][0]['message']['content'])
-    except (KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+        return json.loads(content)
+    except json.JSONDecodeError as exc:
         raise ValueError('El proveedor no devolvió JSON de subtítulos válido') from exc
 
 

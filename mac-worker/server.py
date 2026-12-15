@@ -14,7 +14,7 @@ import anyio
 from contextlib import asynccontextmanager, suppress
 from model_runtime import ASRRuntime, MLXSession, WhisperSession, clear_metal
 from ollama_asr import OllamaSession, discover_models, discover_text_models
-from external_providers import ExternalASRSession, catalog as external_catalog, complete as external_complete
+from external_providers import ExternalASRSession, ExternalProviderError, catalog as external_catalog, complete as external_complete
 from model_catalog import catalog, model_entries, deletion_strategies, is_hub_repo
 from sync_audio import create_voice_reference, validate_sync_offset, recover_dense_sync
 from idle_lifecycle import IdleTracker, TrackActivity
@@ -475,6 +475,8 @@ def transcribe(req: AudioTranscribeRequest):
         if req.audio_index is None:
             return app.state.asr.transcribe(source)
         return app.state.asr.transcribe(source, audio_index=req.audio_index)
+    except ExternalProviderError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(502, f"Transcription error: {str(exc)[-2000:]}") from exc
 
@@ -509,6 +511,8 @@ def transcribe_chunk(req: ChunkTranscribeRequest):
             language=req.language,
             model=req.model,
         )
+    except ExternalProviderError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(502, f"Transcription error: {str(exc)[-2000:]}") from exc
 
@@ -887,6 +891,11 @@ def translate(req: TranslateRequest):
                     )
                 values[index] = single
         return {"texts": values}
+    except ExternalProviderError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    except ValueError as exc:
+        status = 422 if req.model and req.model.startswith(("openai:", "openrouter:")) else 502
+        raise HTTPException(status, f"Translation error: {exc}") from exc
     except Exception as e:
         raise HTTPException(502, f"Translation error: {e}") from e
 
@@ -933,5 +942,10 @@ def improve(req: ImprovementRequest):
                     raise ValueError(f"Mejora vacía en entrada {index + 1}")
                 values[index] = single
         return {"texts": values}
+    except ExternalProviderError as exc:
+        raise HTTPException(exc.status_code, str(exc)) from exc
+    except ValueError as exc:
+        status = 422 if req.model and req.model.startswith(("openai:", "openrouter:")) else 502
+        raise HTTPException(status, f"Error al mejorar texto: {exc}") from exc
     except Exception as exc:
         raise HTTPException(502, f"Error al mejorar texto: {exc}") from exc
