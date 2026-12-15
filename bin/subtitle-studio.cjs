@@ -27,7 +27,7 @@ const groups = {
   frontend: fs.readdirSync(path.join(root, 'frontend')).filter(x => /\.(js|html|conf)$/.test(x) || ['Dockerfile', '.dockerignore'].includes(x)),
   'mac-worker': fs.readdirSync(path.join(root, 'mac-worker')).filter(x => x.endsWith('.py') || x === 'requirements.txt'),
   scripts: fs.readdirSync(path.join(root, 'scripts')).filter(x => /\.(py|sh)$/.test(x)),
-  docs: ['LOCAL-FILES.md', 'MVP-VALIDATION.md'],
+  docs: ['INSTALACION.md', 'GUIA-DE-USO.md', 'MODELOS-Y-PROVEEDORES.md', 'DATOS-Y-DESARROLLO.md', 'LICENCIA-Y-DEMOS.md', 'LOCAL-FILES.md', 'MVP-VALIDATION.md', 'RELEASE-NOTES-v0.2.0.md', 'RELEASE-NOTES-v0.2.1.md'],
   tests: fs.readdirSync(path.join(root, 'tests')).filter(x => /\.(py|cjs)$/.test(x)),
   bin: ['subtitle-studio.cjs'],
   templates: ['gitignore'],
