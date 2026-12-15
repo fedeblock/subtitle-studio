@@ -1482,6 +1482,12 @@ def retry_project(pid: str):
         path = pathlib.Path(DATA) / pid / p.filename
         if not path.is_file():
             raise HTTPException(409, "Falta el archivo original")
+        checkpoint = db.get(TranscriptionProgress, pid)
+        if checkpoint and checkpoint.completed and not db.scalar(
+            select(Cue.id).where(Cue.project_id == pid).limit(1)
+        ):
+            checkpoint.next_start = 0
+            checkpoint.completed = 0
         p.state = "queued"
         p.error = ""
         p.progress = 0

@@ -202,7 +202,9 @@ class ExternalASRSession:
     def transcribe_chunk(self, path, start, audio_index=None, language=None):
         from local_files import decode_audio_chunk
         pcm = decode_audio_chunk(path, audio_index, start)
-        end = len(pcm) < 30 * 32000
+        # A decoder can return a few fewer samples for a full interval.  Only an
+        # empty subsequent interval proves EOF; partial intervals are processed.
+        end = not pcm
         if not pcm or all(abs(int.from_bytes(pcm[i:i+2], 'little', signed=True)) <= 2 for i in range(0, len(pcm), 2)):
             return {'srt': '', 'end_of_audio': end, 'language': language or 'auto'}
         duration = len(pcm) / 32000

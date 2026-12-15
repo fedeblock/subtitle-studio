@@ -336,7 +336,7 @@ class MLXSession:
         from mlx_qwen3_asr.writers import group_subtitle_segments
 
         pcm = decode_audio_chunk(path, audio_index, start)
-        end_of_audio = len(pcm) < 30 * 16000 * 2
+        end_of_audio = not pcm
         if not pcm:
             return {"srt": "", "end_of_audio": True, "language": language or "auto"}
         audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
@@ -379,7 +379,7 @@ class WhisperSession:
         from local_files import decode_audio_chunk
 
         pcm = decode_audio_chunk(path, audio_index, start)
-        end = len(pcm) < 30 * 16000 * 2
+        end = not pcm
         if not pcm:
             return {"srt": "", "end_of_audio": True, "language": language or "auto"}
         audio = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0

@@ -288,6 +288,12 @@ test('retranscription preserves the original and opens a new ASR draft', async (
   assert.match(html, /value="asr" checked/);
 });
 
+test('a failed transcription with no cues can choose a model again', () => {
+  const c = domSetup();
+  evaluate(c, `detail={project:{id:'p',name:'video.mp4',state:'failed',error:'No se detectaron subtítulos válidos',source_kind:'reference',audio_tracks:[]},cues:[]};selected='p';renderWorkspace()`);
+  assert.match(c.document.getElementById('retranscribe').textContent, /Elegir.*transcripci/i);
+});
+
 test('new transcription explains preservation and retains language and model', () => {
   const c=domSetup();
   evaluate(c, `detail={project:{id:'p',name:'clip',state:'draft',source_kind:'reference',audio_tracks:[],prefer_asr:true,asr_language:'Romanian',asr_model:'whisper'},cues:[]};selected='p';renderWorkspace()`);

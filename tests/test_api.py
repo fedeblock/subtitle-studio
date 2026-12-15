@@ -395,6 +395,33 @@ def test_retry_failed_project_and_reject_duplicate(client, queued):
     assert client.post(f"/api/projects/{pid}/retry").status_code == 409
 
 
+def test_retry_resets_completed_empty_transcription_checkpoint(client, queued):
+    from app.core import TranscriptionProgress
+    pid = upload(client).json()["id"]
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "failed"
+        db.add(TranscriptionProgress(project_id=pid, next_start=30, completed=1))
+        db.commit()
+    assert client.post(f"/api/projects/{pid}/retry").status_code == 200
+    with SessionLocal() as db:
+        checkpoint = db.get(TranscriptionProgress, pid)
+        assert (checkpoint.next_start, checkpoint.completed) == (0, 0)
+
+
+def test_retry_preserves_checkpoint_if_cues_exist(client, queued):
+    from app.core import TranscriptionProgress
+    pid = upload(client).json()["id"]
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "failed"
+        db.add(TranscriptionProgress(project_id=pid, next_start=30, completed=1))
+        db.add(Cue(id="existing-checkpoint-cue", project_id=pid, position=0, start=0, end=1, original="Hola"))
+        db.commit()
+    assert client.post(f"/api/projects/{pid}/retry").status_code == 200
+    with SessionLocal() as db:
+        checkpoint = db.get(TranscriptionProgress, pid)
+        assert (checkpoint.next_start, checkpoint.completed) == (30, 1)
+
+
 def test_retry_queue_failure_is_visible_and_keeps_media(client, queued, monkeypatch):
     pid = upload(client).json()["id"]
     with SessionLocal() as db:

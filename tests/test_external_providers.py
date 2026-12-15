@@ -49,7 +49,18 @@ def test_elevenlabs_word_timestamps_use_selected_audio_and_offset(monkeypatch):
     assert '00:00:30,100 --> 00:00:30,900' in result['srt']
     assert 'Bună ziua' in result['srt']
     assert not result.get('estimated_timing')
-    assert result['end_of_audio'] is True
+    assert result['end_of_audio'] is False
+
+
+def test_external_asr_only_finishes_after_empty_audio(monkeypatch):
+    import local_files
+    monkeypatch.setenv('ELEVENLABS_API_KEY', 'test-key')
+    chunks = iter([bytes(959992), bytes(32000), b''])
+    monkeypatch.setattr(local_files, 'decode_audio_chunk', lambda *args: next(chunks))
+    session = providers.ExternalASRSession('elevenlabs:scribe_v3')
+    assert session.transcribe_chunk('video', 0)['end_of_audio'] is False
+    assert session.transcribe_chunk('video', 30)['end_of_audio'] is False
+    assert session.transcribe_chunk('video', 60)['end_of_audio'] is True
 
 
 def test_openrouter_without_times_explicitly_marks_estimate(monkeypatch):

@@ -146,6 +146,8 @@ El contexto anterior se proporciona solo como referencia, no como texto que deba
 
 ElevenLabs puede devolver tiempos por palabra. OpenAI `gpt-transcribe` y la configuración predeterminada de OpenRouter pueden devolver solo texto: en ese caso se estiman los tiempos y se marcan para revisión, por lo que no se debe interpretar la sincronización como una alineación precisa. Los resultados dependen del modelo y necesitan revisión. No se han ejecutado llamadas de pago durante las pruebas automáticas.
 
+La transcripción procesa intervalos de hasta 30 segundos y comprueba el intervalo siguiente antes de dar por terminado el audio; un intervalo corto o sin voz no termina por sí solo el trabajo. Si un intento falla sin producir segmentos, **Elegir transcripción** permite escoger de nuevo el modelo, la pista y el idioma; **Reintentar pendientes** reinicia un punto de control vacío que hubiera quedado marcado como terminado.
+
 Referencias: [OpenAI: transcripción](https://developers.openai.com/api/docs/guides/speech-to-text), [OpenRouter: transcripción](https://openrouter.ai/blog/tutorials/transcription-on-openrouter/), [ElevenLabs: transcripción](https://elevenlabs.io/docs/api-reference/speech-to-text/convert).
 
 ### Sincronizar subtítulos con el audio

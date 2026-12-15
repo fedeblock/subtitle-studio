@@ -133,7 +133,7 @@ def test_chunk_uses_selected_audio_language_and_marks_approximate_times(monkeypa
             return Reply({"text": "Salut", "segments": [{"start": 0, "end": 1, "text": "Salut"}]})
 
     result = OllamaSession("audio:latest", "http://localhost:11434", Session()).transcribe_chunk("clip", 30, audio_index=2, language="Romanian")
-    assert result["end_of_audio"] is True
+    assert result["end_of_audio"] is False
     assert result["estimated_timing"] is True
     assert "00:00:30,000 --> 00:00:31,000" in result["srt"]
     assert calls[0][1]["data"]["language"] == "Romanian"
@@ -220,7 +220,7 @@ def test_silent_chunk_does_not_contact_ollama(monkeypatch):
     monkeypatch.setattr(local_files, "decode_audio_chunk", lambda *args: b"\x00\x00" * 16000)
     session = SimpleNamespace(post=lambda *args, **kwargs: pytest.fail("silent audio sent"))
     result = OllamaSession("audio:latest", "http://localhost:11434", session).transcribe_chunk("clip", 30)
-    assert result == {"srt": "", "end_of_audio": True, "language": "auto"}
+    assert result == {"srt": "", "end_of_audio": False, "language": "auto"}
 
 
 def test_runtime_passes_selected_ollama_model_and_reuses_session():

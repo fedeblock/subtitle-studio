@@ -154,7 +154,7 @@ class OllamaSession:
         from local_files import decode_audio_chunk
 
         pcm = decode_audio_chunk(path, audio_index, start)
-        end = len(pcm) < 30 * 16000 * 2
+        end = not pcm
         silent = all(
             abs(int.from_bytes(pcm[i:i + 2], "little", signed=True)) <= 2
             for i in range(0, len(pcm), 2)
