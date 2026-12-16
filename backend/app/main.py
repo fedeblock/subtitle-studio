@@ -28,6 +28,7 @@ from app.core import (
     Project,
     Cue,
     HiddenProject,
+    ProjectTrack,
     TranscriptionProgress,
     TaskControl,
     CueReview,
@@ -223,14 +224,25 @@ def health():
 def projects(hidden: bool = False):
     with SessionLocal() as db:
         hidden_ids = select(HiddenProject.project_id)
+        track_ids = select(ProjectTrack.project_id)
         statement = (
             select(Project)
             .where(
                 Project.id.in_(hidden_ids) if hidden else Project.id.not_in(hidden_ids)
             )
+            .where(Project.id.not_in(track_ids))
             .order_by(Project.created.desc())
         )
-        return [as_project(x, db) for x in db.scalars(statement).all()]
+        result = []
+        for project in db.scalars(statement).all():
+            item = as_project(project, db)
+            active = db.scalar(select(Project).join(ProjectTrack, ProjectTrack.project_id == Project.id).where(ProjectTrack.root_id == project.id, Project.state.in_(ACTIVE_STATES)).limit(1))
+            if active:
+                active_info = as_project(active, db)
+                for key in ("state", "progress", "error", "task_progress"):
+                    item[key] = active_info[key]
+            result.append(item)
+        return result
 
 
 def require_local_action(request: Request):
@@ -572,7 +584,8 @@ def cancel_batch_item(batch_id: str, item_id: str, request: Request):
 
 
 def require_visible(db, pid):
-    if db.get(HiddenProject, pid):
+    track = db.get(ProjectTrack, pid)
+    if db.get(HiddenProject, pid) or track and db.get(HiddenProject, track.root_id):
         raise HTTPException(
             409, "Restaura el proyecto de la papelera antes de procesarlo"
         )
@@ -695,7 +708,11 @@ def hide_project(pid: str):
         project = db.scalar(select(Project).where(Project.id == pid).with_for_update())
         if not project:
             raise HTTPException(404)
-        if project.state in ACTIVE_STATES:
+        track = db.get(ProjectTrack, pid)
+        if track:
+            raise HTTPException(409, "Quita el proyecto desde la biblioteca")
+        active_track = db.scalar(select(Project.id).join(ProjectTrack, ProjectTrack.project_id == Project.id).where(ProjectTrack.root_id == pid, Project.state.in_(ACTIVE_STATES)).limit(1))
+        if project.state in ACTIVE_STATES or active_track:
             raise HTTPException(
                 409, "Espera a que termine el procesamiento antes de quitar el proyecto"
             )
@@ -722,7 +739,7 @@ def clear_library(request: Request):
     with SessionLocal() as db:
         hidden_ids = select(HiddenProject.project_id)
         projects = db.scalars(
-            select(Project).where(Project.id.not_in(hidden_ids)).with_for_update()
+            select(Project).where(Project.id.not_in(hidden_ids), Project.id.not_in(select(ProjectTrack.project_id))).with_for_update()
         ).all()
         skipped = 0
         removed = 0
@@ -730,7 +747,8 @@ def clear_library(request: Request):
             # The project lock can have waited for another request that hid it.
             if db.get(HiddenProject, project.id):
                 continue
-            if project.state in ACTIVE_STATES:
+            active_track = db.scalar(select(Project.id).join(ProjectTrack, ProjectTrack.project_id == Project.id).where(ProjectTrack.root_id == project.id, Project.state.in_(ACTIVE_STATES)).limit(1))
+            if project.state in ACTIVE_STATES or active_track:
                 skipped += 1
             else:
                 db.add(HiddenProject(project_id=project.id))
@@ -1505,10 +1523,82 @@ def get_project(pid: str):
             if cues
             else {}
         )
+        project = as_project(p, db)
+        track = db.get(ProjectTrack, pid)
+        root_id = track.root_id if track else pid
+        root_info = reference(root_id)
+        root_source = root_info.get("selected_source")
+        existing = {row.source_id: row.project_id for row in db.scalars(select(ProjectTrack).where(ProjectTrack.root_id == root_id)).all()}
+        if root_source:
+            existing[root_source] = root_id
+        choices = []
+        if root_source == "asr":
+            choices.append({"id": "asr", "label": "Transcripción", "project_id": root_id})
+        choices.extend({"id": source["id"], "label": source["label"], "language": source.get("language", ""), "project_id": existing.get(source["id"])} for source in root_info.get("subtitles", []) if source.get("supported") and source.get("match", True) and source.get("id") and source.get("label"))
+        project["root_project_id"] = root_id
+        project["selected_source"] = reference(pid).get("selected_source")
+        project["subtitle_tracks"] = choices
         return {
-            "project": as_project(p, db),
+            "project": project,
             "cues": [as_cue(c, reviews.get(c.id)) for c in cues],
         }
+
+
+class SelectSubtitleTrack(BaseModel):
+    source_id: str = Field(min_length=1, max_length=64)
+
+
+@app.post("/api/projects/{pid}/subtitle-tracks/select")
+def select_subtitle_track(pid: str, body: SelectSubtitleTrack, request: Request):
+    require_local_action(request)
+    with SessionLocal() as db:
+        current = db.get(Project, pid)
+        if not current:
+            raise HTTPException(404)
+        require_visible(db, pid)
+        parent = db.get(ProjectTrack, pid)
+        root_id = parent.root_id if parent else pid
+        root = db.get(Project, root_id)
+        if not root or root.filename != "source.json":
+            raise HTTPException(409, "El proyecto no conserva las pistas originales")
+        info = reference(root_id)
+        root_source = info.get("selected_source")
+        existing = db.scalar(select(ProjectTrack).where(ProjectTrack.root_id == root_id, ProjectTrack.source_id == body.source_id))
+        if body.source_id == root_source:
+            return {"id": root_id}
+        if existing:
+            return {"id": existing.project_id}
+        candidate = next((item for item in info.get("subtitles", []) if item.get("id") == body.source_id and item.get("supported") and item.get("match", True)), None)
+        if not candidate:
+            raise HTTPException(404, "Pista de subtítulos no disponible")
+    result = native_request("POST", "/files/subtitle", json={"project_id": root_id, "subtitle_id": body.source_id}).json()
+    try:
+        cues = parse_srt(result["srt"])
+    except (ValueError, IndexError, KeyError) as exc:
+        raise HTTPException(422, "El subtítulo tiene marcas de tiempo inválidas") from exc
+    if not cues:
+        raise HTTPException(422, "El subtítulo no contiene segmentos válidos")
+    with SessionLocal() as db:
+        root = db.scalar(select(Project).where(Project.id == root_id).with_for_update())
+        if not root:
+            raise HTTPException(404)
+        require_visible(db, root_id)
+        existing = db.scalar(select(ProjectTrack).where(ProjectTrack.root_id == root_id, ProjectTrack.source_id == body.source_id))
+        if existing:
+            return {"id": existing.project_id}
+        info = reference(root_id)
+        new_id = str(uuid.uuid4())
+        folder = pathlib.Path(DATA) / new_id
+        folder.mkdir(parents=True)
+        track_info = {key: info[key] for key in ("version", "path", "subtitles", "audio_tracks", "audio_index", "warnings") if key in info}
+        track_info.update(selected_source=body.source_id, action="edit")
+        (folder / "source.json").write_text(json.dumps(track_info, ensure_ascii=False))
+        db.add(Project(id=new_id, name=root.name, filename="source.json", state="ready", progress=100, created=time.time()))
+        db.add(ProjectTrack(project_id=new_id, root_id=root_id, source_id=body.source_id))
+        for position, cue in enumerate(cues):
+            db.add(Cue(id=str(uuid.uuid4()), project_id=new_id, position=position, **cue))
+        db.commit()
+    return {"id": new_id}
 
 
 @app.post("/api/projects/{pid}/retry")

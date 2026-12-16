@@ -85,7 +85,11 @@ async function refresh() {
       let route = "";
       try { route = window.location?.hash?.slice(1) || window.localStorage?.getItem("ss2-route") || "library"; } catch {}
       const id = route.startsWith("project:") ? route.slice(8) : null;
-      if (id && projects.some(p => p.id === id)) await select(id);
+      let routeProject = id && projects.some(p => p.id === id);
+      if (id && !routeProject) {
+        try { const saved = await api(`/api/projects/${id}`); routeProject = projects.some(p => p.id === saved.project.root_project_id); } catch (_) {}
+      }
+      if (id && routeProject) await select(id);
       else if (['batch','queue'].includes(route) && typeof restoreAuxRoute === 'function') await restoreAuxRoute(route);
       else persistRoute("library");
     }
@@ -313,6 +317,11 @@ function translationHeader(project, readOnly) {
   const destination = translationDraft?.pid === project.id ? translationDraft.language : initialTranslationLanguage(project, detail?.cues || []);
   return `traducción <select id="translation-language" aria-label="Idioma de destino" ${locked ? 'disabled title="Idioma fijado por las traducciones existentes"' : ''}>${languageOptions(destination)}</select>`;
 }
+function originalHeader(project) {
+  const tracks = project.subtitle_tracks || [];
+  if (tracks.length < 2 || !project.selected_source || !tracks.some(track => track.id === project.selected_source)) return 'sub original (o transcripción)';
+  return `sub original <select id="original-track" aria-label="Pista de subtítulos original" title="Cambiar de pista; cada una conserva sus ediciones" ${viewingTrash ? 'disabled' : ''}>${tracks.map(track=>`<option value="${esc(track.id)}" ${track.id === project.selected_source ? 'selected' : ''}>${esc(track.label)}${track.project_id ? '' : ' · abrir'}</option>`).join('')}</select>`;
+}
 const exportLanguages = [['en','Inglés'],['es','Español'],['pt','Portugués'],['ro','Rumano'],['fr','Francés'],['it','Italiano'],['de','Alemán'],['nl','Neerlandés'],['ja','Japonés'],['zh','Chino']];
 function exportLanguageCode(value) {
   const codes = {english:'en',eng:'en',spanish:'es',spa:'es',portuguese:'pt',por:'pt',romanian:'ro',ron:'ro',rum:'ro',french:'fr',fra:'fr',fre:'fr',italian:'it',ita:'it',german:'de',deu:'de',ger:'de',dutch:'nl',nld:'nl',japanese:'ja',jpn:'ja',chinese:'zh',zho:'zh'};
@@ -375,7 +384,7 @@ function stagePanel(project, cues) {
     return n ? `<div class="stage-summary"><strong class="stage-warning">${n} segmentos dudosos</strong><p>Revisa los segmentos marcados con el audio delante.</p><button type="button" id="start-focus-review" class="primary" ${viewingTrash || !['ready','failed','cancelled','transcribing'].includes(project.state) ? 'disabled title="La revisión estará disponible al terminar esta operación"' : ''}>Revisar uno a uno</button> <button type="button" id="show-suspicious">Ver dudosos</button></div>` : `<div class="stage-summary"><strong class="stage-ok">✓ Sin dudosos pendientes</strong><p><button type="button" id="stage-next-translate">Siguiente: traducir</button></p></div>`;
   }
   if (currentStage === 'process') return `<div class="stage-summary"><strong>Procesar</strong><p>Los tramos terminados se conservan y aparecen en la lista.</p></div>`;
-  if (currentStage === 'source' && project.state !== 'draft') return project.source_kind === 'reference' && !viewingTrash && ['ready','failed','cancelled'].includes(project.state) ? '<div class="stage-summary"><strong>Fuente de subtítulos</strong><p>La versión actual y sus ediciones se conservarán en la biblioteca.</p><button id="choose-other-source" type="button">Elegir otra pista de subtítulos</button></div>' : '';
+  if (currentStage === 'source' && project.state !== 'draft') return project.source_kind === 'reference' && !viewingTrash && (project.subtitle_tracks || []).length > 1 ? '<div class="stage-summary"><strong>Fuente de subtítulos</strong><p>Cambia de pista en el encabezado de la columna original. Cada pista conserva sus ediciones y traducciones.</p></div>' : '';
   if (currentStage === 'translate') {
     const pending = cues.filter(c => (c.original || '').trim() && !(c.translated || '').trim()).length;
     const completed = cues.filter(c => (c.translated || '').trim()).length;
@@ -511,7 +520,7 @@ function renderWorkspace() {
   if ($('open-translation-dialog')) $('open-translation-dialog').onclick = () => $('translation-dialog').showModal();
   if ($('close-translation-dialog')) $('close-translation-dialog').onclick = () => $('translation-dialog').close();
   if ($('global-sync-open')) $('global-sync-open').onclick = async () => { if (!busy && await settleEdits()) { $('project-operations').open = false; $('global-sync-dialog').showModal(); } };
-  if ($('choose-other-source')) $('choose-other-source').onclick = () => chooseOtherSource(p.id);
+  if ($('original-track')) $('original-track').onchange = event => switchSubtitleTrack(p.id, event.target);
   if ($('global-sync-close')) $('global-sync-close').onclick = () => $('global-sync-dialog').close();
   if ($('global-sync-preview')) $('global-sync-preview').onclick = previewGlobalAlignment;
   if ($('translation-language')) {
@@ -1245,7 +1254,7 @@ function editorToolbar(cues, project, readOnly = false) {
   return toolbar;
 }
 function editorTable(cues, project, readOnly = false) {
-  return `<div class="editor" id="editor"><table class="subtitle-table"><colgroup><col class="number-col"><col class="time-col"><col class="time-col"><col><col></colgroup><thead><tr><th scope="col">#</th><th scope="col">mark-in</th><th scope="col">mark-out</th><th scope="col">sub original (o transcripción)</th><th scope="col">${translationHeader(project, readOnly)}</th></tr></thead><tbody>${cues
+  return `<div class="editor" id="editor"><table class="subtitle-table"><colgroup><col class="number-col"><col class="time-col"><col class="time-col"><col><col></colgroup><thead><tr><th scope="col">#</th><th scope="col">mark-in</th><th scope="col">mark-out</th><th scope="col">${originalHeader(project)}</th><th scope="col">${translationHeader(project, readOnly)}</th></tr></thead><tbody>${cues
     .map((item, index) => {
       const i = item.position ?? index;
       const c = cueEditor?.get(item.id) || item;
@@ -1461,16 +1470,40 @@ async function startProject(pid) {
     busy = false;
   }
 }
-async function chooseOtherSource(pid) {
-  if (busy || !(await settleEdits())) return;
+async function switchSubtitleTrack(pid, selectElement) {
+  const source = selectElement.value;
+  if (busy || !(await settleEdits())) { if (detail?.project.id === pid) setSelectValue(selectElement, detail.project.selected_source); return; }
+  const previousVideo = $('video');
+  const position = Number.isFinite(previousVideo?.currentTime) ? previousVideo.currentTime : 0;
+  const wasPlaying = previousVideo && !previousVideo.paused;
   busy = true;
+  selectElement.disabled = true;
+  selectElement.setAttribute('aria-busy', 'true');
+  const loadingOption = [...selectElement.options].find(option => option.value === source);
+  const optionLabel = loadingOption?.textContent;
+  if (loadingOption) loadingOption.textContent = 'Cargando pista…';
   try {
-    const result = await api(`/api/projects/${pid}/another-subtitle-source`, {method:'POST', headers:{'X-Studio-Local':'1'}});
+    const result = await api(`/api/projects/${pid}/subtitle-tracks/select`, {method:'POST', headers:{'Content-Type':'application/json','X-Studio-Local':'1'}, body:JSON.stringify({source_id:source})});
     busy = false;
     await select(result.id);
-    await refresh();
-  } catch (error) { alert(error.message); }
-  finally { busy = false; }
+    const video = $('video');
+    if (selected === result.id && video) {
+      const restorePlayback = () => {
+        if (selected !== result.id || $('video') !== video) return;
+        try { video.currentTime = position; } catch (_) {}
+        if (wasPlaying) video.play()?.catch(() => {});
+      };
+      if (video.readyState >= 1) restorePlayback();
+      else video.addEventListener('loadedmetadata', restorePlayback, {once:true});
+    }
+  } catch (error) {
+    if (detail?.project.id === pid) setSelectValue(selectElement, detail.project.selected_source);
+    alert(error.message);
+  } finally {
+    busy = false;
+    if (loadingOption) loadingOption.textContent = optionLabel;
+    if (selectElement.isConnected) { selectElement.disabled = false; selectElement.removeAttribute('aria-busy'); }
+  }
 }
 async function retranscribeProject(pid) {
   if (busy || !(await settleEdits())) return;

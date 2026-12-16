@@ -333,17 +333,18 @@ test('retranscription preserves the original and opens a new ASR draft', async (
   assert.match(html, /value="asr" checked/);
 });
 
-test('a project can open another subtitle track without replacing its edits', async () => {
+test('the original column switches between subtitle tracks', async () => {
   const c=domSetup();
-  evaluate(c, `detail={project:{id:'p',name:'video.mkv',state:'ready',source_kind:'reference',audio_tracks:[]},cues:[{id:'c',position:0,start:0,end:1,original:'Editado',translated:'Traducción'}]};selected='p';renderWorkspace();currentStage='source';renderWorkspace()`);
-  const button=c.document.getElementById('choose-other-source');
-  assert.ok(button);
+  evaluate(c, `detail={project:{id:'p',name:'video.mkv',state:'ready',source_kind:'reference',audio_tracks:[],selected_source:'s1',subtitle_tracks:[{id:'s1',label:'Inglés',project_id:'p'},{id:'s2',label:'Español',project_id:null}]},cues:[{id:'c',position:0,start:0,end:1,original:'Editado',translated:'Traducción'}]};selected='p';renderWorkspace()`);
+  const picker=c.document.getElementById('original-track');
+  assert.ok(picker);
   let request; c.api=async (url,options)=>{request={url,options};return {id:'new'}};
-  c.select=async id=>{c.opened=id}; c.refresh=async()=>{};
-  await button.onclick();
-  assert.equal(request.url,'/api/projects/p/another-subtitle-source');
+  c.select=async id=>{c.opened=id};
+  picker.querySelector('option[value="s2"]').selected=true;
+  await picker.onchange({target:picker});
+  assert.equal(request.url,'/api/projects/p/subtitle-tracks/select');
+  assert.equal(JSON.parse(request.options.body).source_id,'s2');
   assert.equal(c.opened,'new');
-  assert.match(evaluate(c,`sourceChoices({alternate_source:true,subtitle_options:[]})`),/versión anterior.*biblioteca/);
 });
 
 test('a failed transcription with no cues can choose a model again', () => {

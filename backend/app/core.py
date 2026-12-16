@@ -1,6 +1,6 @@
 import os
 import time
-from sqlalchemy import create_engine, Column, String, Text, Float, Integer, ForeignKey
+from sqlalchemy import create_engine, Column, String, Text, Float, Integer, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import declarative_base, sessionmaker
 from redis import Redis
 from rq import Queue
@@ -47,6 +47,16 @@ class Cue(Base):
     end = Column(Float, nullable=False)
     original = Column(Text, nullable=False)
     translated = Column(Text, default="")
+
+
+class ProjectTrack(Base):
+    """An independently editable subtitle track belonging to a library project."""
+
+    __tablename__ = "project_tracks"
+    __table_args__ = (UniqueConstraint("root_id", "source_id"),)
+    project_id = Column(String, ForeignKey("projects.id"), primary_key=True)
+    root_id = Column(String, ForeignKey("projects.id"), index=True, nullable=False)
+    source_id = Column(String, nullable=False)
 
 
 class HiddenProject(Base):

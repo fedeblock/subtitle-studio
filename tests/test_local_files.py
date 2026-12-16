@@ -174,6 +174,23 @@ def test_extract_embedded_text_with_real_ffmpeg(tmp_path):
     assert "Hello locally" in text and "00:00:00,000 --> 00:00:01,000" in text
 
 
+def test_extract_multiple_embedded_tracks_independently(tmp_path):
+    from local_files import discover_subtitles, read_subtitle
+
+    english, spanish = tmp_path / "en.srt", tmp_path / "es.srt"
+    english.write_text("1\n00:00:00,000 --> 00:00:01,000\nHello\n")
+    spanish.write_text("1\n00:00:00,000 --> 00:00:01,000\nHola\n")
+    video = tmp_path / "tracks.mkv"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=size=16x16:duration=1", "-i", str(english), "-i", str(spanish), "-map", "0:v", "-map", "1:s", "-map", "2:s", "-c:v", "libx264", "-c:s", "srt", "-metadata:s:s:0", "language=eng", "-metadata:s:s:1", "language=spa", str(video)], check=True)
+    original = video.read_bytes()
+    items, _ = discover_subtitles(video)
+    embedded = {item["language"]: item for item in items if item["kind"] == "embedded"}
+    assert set(embedded) == {"eng", "spa"}
+    assert "Hello" in read_subtitle(video, embedded["eng"])
+    assert "Hola" in read_subtitle(video, embedded["spa"])
+    assert video.read_bytes() == original
+
+
 def test_audio_tracks_are_discovered_and_selected_without_media_copy(tmp_path):
     import subprocess
     from array import array

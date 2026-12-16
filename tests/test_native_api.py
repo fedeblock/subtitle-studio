@@ -440,6 +440,75 @@ def test_another_subtitle_source_rejects_active_project(client):
     assert client.post(f"/api/projects/{pid}/another-subtitle-source", headers={"X-Studio-Local": "1"}).status_code == 409
 
 
+def test_subtitle_tracks_keep_edits_and_translations_in_one_library_project(client, monkeypatch):
+    from app.core import Cue
+
+    pid = local_project()
+    path = Path(main.DATA) / pid / "source.json"
+    info = json.loads(path.read_text())
+    info.update(selected_source="srt1", target_language="Spanish")
+    info["subtitles"].append({"id":"embedded2", "kind":"embedded", "label":"Pista 2 · portugués", "language":"por", "stream_index":2, "supported":True})
+    path.write_text(json.dumps(info))
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "ready"
+        db.add(Cue(id="track-original", project_id=pid, position=0, start=0, end=1, original="Primera revisada", translated="First"))
+        db.commit()
+    calls = []
+    def native(method, url, **kwargs):
+        calls.append(kwargs["json"])
+        return SimpleNamespace(json=lambda: {"srt":"1\n00:00:02,000 --> 00:00:03,000\nSegunda\n"})
+    monkeypatch.setattr(main, "native_request", native)
+    endpoint = f"/api/projects/{pid}/subtitle-tracks/select"
+    assert client.post(endpoint, json={"source_id":"embedded2"}).status_code == 403
+    result = client.post(endpoint, json={"source_id":"embedded2"}, headers={"X-Studio-Local":"1"})
+    assert result.status_code == 200
+    child = result.json()["id"]
+    assert calls == [{"project_id":pid, "subtitle_id":"embedded2"}]
+    assert client.get(f"/api/projects/{child}").json()["project"]["root_project_id"] == pid
+    assert client.get(f"/api/projects/{child}").json()["cues"][0]["original"] == "Segunda"
+    with SessionLocal() as db:
+        cue = db.query(Cue).filter_by(project_id=child).one()
+        cue.original, cue.translated = "Segunda revisada", "Segunda traducida"
+        db.commit()
+    assert client.post(endpoint, json={"source_id":"embedded2"}, headers={"X-Studio-Local":"1"}).json()["id"] == child
+    assert len(calls) == 1
+    assert client.post(f"/api/projects/{child}/subtitle-tracks/select", json={"source_id":"srt1"}, headers={"X-Studio-Local":"1"}).json()["id"] == pid
+    assert client.get(f"/api/projects/{pid}").json()["cues"][0]["original"] == "Primera revisada"
+    assert client.get(f"/api/projects/{child}").json()["cues"][0]["translated"] == "Segunda traducida"
+    assert [p["id"] for p in client.get("/api/projects").json()] == [pid]
+    assert client.delete(f"/api/projects/{pid}").status_code == 200
+    assert client.post(f"/api/projects/{child}/subtitle-tracks/select", json={"source_id":"srt1"}, headers={"X-Studio-Local":"1"}).status_code == 409
+    assert client.post(f"/api/projects/{pid}/restore").status_code == 200
+    assert client.get(f"/api/projects/{child}").json()["cues"][0]["original"] == "Segunda revisada"
+
+
+def test_library_keeps_parent_visible_while_another_track_is_processing(client):
+    from app.core import ProjectTrack
+    pid = local_project()
+    child = str(uuid.uuid4())
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "ready"
+        db.add(Project(id=child, name="pista", filename="source.json", state="translating", created=1))
+        db.add(ProjectTrack(project_id=child, root_id=pid, source_id="s2"))
+        db.commit()
+    assert client.get("/api/projects").json()[0]["state"] == "translating"
+    assert client.delete(f"/api/projects/{pid}").status_code == 409
+    assert client.post("/api/library/clear", headers={"X-Studio-Local":"1"}).json() == {"removed":0, "active":1}
+
+
+def test_invalid_or_empty_track_does_not_create_project(client, monkeypatch):
+    pid = local_project()
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "ready"
+        db.commit()
+    monkeypatch.setattr(main, "native_request", lambda *args, **kwargs: SimpleNamespace(json=lambda: {"srt":""}))
+    url = f"/api/projects/{pid}/subtitle-tracks/select"
+    headers = {"X-Studio-Local":"1"}
+    assert client.post(url, json={"source_id":"missing"}, headers=headers).status_code == 404
+    assert client.post(url, json={"source_id":"srt1"}, headers=headers).status_code == 422
+    assert [project["id"] for project in client.get("/api/projects").json()] == [pid]
+
+
 def test_retranscribe_rejects_active_and_hidden_projects(client):
     pid = local_project()
     with SessionLocal() as db:
