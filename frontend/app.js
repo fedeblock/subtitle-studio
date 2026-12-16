@@ -375,7 +375,7 @@ function stagePanel(project, cues) {
     return n ? `<div class="stage-summary"><strong class="stage-warning">${n} segmentos dudosos</strong><p>Revisa los segmentos marcados con el audio delante.</p><button type="button" id="start-focus-review" class="primary" ${viewingTrash || !['ready','failed','cancelled','transcribing'].includes(project.state) ? 'disabled title="La revisión estará disponible al terminar esta operación"' : ''}>Revisar uno a uno</button> <button type="button" id="show-suspicious">Ver dudosos</button></div>` : `<div class="stage-summary"><strong class="stage-ok">✓ Sin dudosos pendientes</strong><p><button type="button" id="stage-next-translate">Siguiente: traducir</button></p></div>`;
   }
   if (currentStage === 'process') return `<div class="stage-summary"><strong>Procesar</strong><p>Los tramos terminados se conservan y aparecen en la lista.</p></div>`;
-  if (currentStage === 'source' && project.state !== 'draft') return '';
+  if (currentStage === 'source' && project.state !== 'draft') return project.source_kind === 'reference' && !viewingTrash && ['ready','failed','cancelled'].includes(project.state) ? '<div class="stage-summary"><strong>Fuente de subtítulos</strong><p>La versión actual y sus ediciones se conservarán en la biblioteca.</p><button id="choose-other-source" type="button">Elegir otra pista de subtítulos</button></div>' : '';
   if (currentStage === 'translate') {
     const pending = cues.filter(c => (c.original || '').trim() && !(c.translated || '').trim()).length;
     const completed = cues.filter(c => (c.translated || '').trim()).length;
@@ -511,6 +511,7 @@ function renderWorkspace() {
   if ($('open-translation-dialog')) $('open-translation-dialog').onclick = () => $('translation-dialog').showModal();
   if ($('close-translation-dialog')) $('close-translation-dialog').onclick = () => $('translation-dialog').close();
   if ($('global-sync-open')) $('global-sync-open').onclick = async () => { if (!busy && await settleEdits()) { $('project-operations').open = false; $('global-sync-dialog').showModal(); } };
+  if ($('choose-other-source')) $('choose-other-source').onclick = () => chooseOtherSource(p.id);
   if ($('global-sync-close')) $('global-sync-close').onclick = () => $('global-sync-dialog').close();
   if ($('global-sync-preview')) $('global-sync-preview').onclick = previewGlobalAlignment;
   if ($('translation-language')) {
@@ -1459,6 +1460,17 @@ async function startProject(pid) {
   } finally {
     busy = false;
   }
+}
+async function chooseOtherSource(pid) {
+  if (busy || !(await settleEdits())) return;
+  busy = true;
+  try {
+    const result = await api(`/api/projects/${pid}/another-subtitle-source`, {method:'POST', headers:{'X-Studio-Local':'1'}});
+    busy = false;
+    await select(result.id);
+    await refresh();
+  } catch (error) { alert(error.message); }
+  finally { busy = false; }
 }
 async function retranscribeProject(pid) {
   if (busy || !(await settleEdits())) return;

@@ -333,6 +333,19 @@ test('retranscription preserves the original and opens a new ASR draft', async (
   assert.match(html, /value="asr" checked/);
 });
 
+test('a project can open another subtitle track without replacing its edits', async () => {
+  const c=domSetup();
+  evaluate(c, `detail={project:{id:'p',name:'video.mkv',state:'ready',source_kind:'reference',audio_tracks:[]},cues:[{id:'c',position:0,start:0,end:1,original:'Editado',translated:'Traducción'}]};selected='p';renderWorkspace();currentStage='source';renderWorkspace()`);
+  const button=c.document.getElementById('choose-other-source');
+  assert.ok(button);
+  let request; c.api=async (url,options)=>{request={url,options};return {id:'new'}};
+  c.select=async id=>{c.opened=id}; c.refresh=async()=>{};
+  await button.onclick();
+  assert.equal(request.url,'/api/projects/p/another-subtitle-source');
+  assert.equal(c.opened,'new');
+  assert.match(evaluate(c,`sourceChoices({alternate_source:true,subtitle_options:[]})`),/versión anterior.*biblioteca/);
+});
+
 test('a failed transcription with no cues can choose a model again', () => {
   const c = domSetup();
   evaluate(c, `detail={project:{id:'p',name:'video.mp4',state:'failed',error:'No se detectaron subtítulos válidos',source_kind:'reference',audio_tracks:[]},cues:[]};selected='p';renderWorkspace()`);

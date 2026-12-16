@@ -10,6 +10,10 @@ Selecciona la pista en **Audio del vídeo** y usa el reproductor para escucharla
 
 Al seleccionar una pista o archivo de subtítulos, su vista previa aparece debajo de una lista de fuentes desplazable. Si el vídeo está pausado al principio y no hay subtítulo en ese instante, la aplicación va a la primera línea para mostrarla sobre la imagen sin reproducir automáticamente. Si ya estabas viendo otro momento, conserva esa posición; al seleccionar cualquier línea de la tabla, el vídeo salta a su marca de entrada.
 
+Para trabajar con otra pista después de abrir la primera, ve a **Fuente → Elegir otra pista de subtítulos**. Se abre una versión nueva con las pistas detectadas y puedes previsualizarlas antes de elegir. La versión anterior, sus ediciones y traducciones siguen en la biblioteca; el vídeo permanece en su ubicación y no se copia. Las pistas disponibles reflejan la inspección realizada al abrir ese vídeo: si el archivo o sus pistas han cambiado, vuelve a abrirlo para detectarlas de nuevo.
+
+La aplicación inspecciona los metadatos de las pistas con FFprobe y extrae a memoria la pista de texto elegida con FFmpeg para mostrarla o importarla. No extrae todas las pistas ni crea archivos de subtítulos junto al vídeo. La lectura puede requerir recorrer el contenedor y su duración depende del archivo y del almacenamiento. Los subtítulos de imagen, como PGS, necesitan OCR y no se pueden previsualizar como texto en este flujo.
+
 ## Transcribir y controlar las tareas
 
 La transcripción de archivos locales se procesa en tramos de hasta 30 segundos. Cada tramo terminado y su punto de reanudación se guardan juntos; durante ASR los segmentos ya disponibles se pueden revisar y editar. Si se interrumpe, **Reintentar pendientes** continúa desde el último tramo guardado. Al transcribir se puede elegir un idioma hablado, o dejar la detección automática para contenido multilingüe. Qwen3-ASR admite rumano, pero Qwen3-ForcedAligner no lo incluye en su lista oficial de idiomas, por lo que conviene revisar los tiempos; los cortes entre tramos también pueden requerir revisión.

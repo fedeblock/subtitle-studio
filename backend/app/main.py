@@ -163,6 +163,7 @@ def as_project(p, db=None):
         source_warnings=info.get("warnings", []),
         action=info.get("action", "translate"),
         prefer_asr=info.get("prefer_asr", False),
+        alternate_source=info.get("alternate_source", False),
         asr_language=info.get("asr_language"),
         asr_model=info.get("asr_model") or (DEFAULT_ASR_MODEL if p.state == "draft" else "qwen"),
         target_language=info.get("target_language", "Spanish"),
@@ -919,6 +920,35 @@ def retranscribe_project(pid: str, request: Request):
                 created=time.time(),
             )
         )
+        db.commit()
+    return {"id": new_id}
+
+
+@app.post("/api/projects/{pid}/another-subtitle-source")
+def another_subtitle_source(pid: str, request: Request):
+    """Start a separate version, preserving edits in the current project."""
+    require_local_action(request)
+    with SessionLocal() as db:
+        project = db.scalar(select(Project).where(Project.id == pid).with_for_update())
+        if not project:
+            raise HTTPException(404)
+        require_visible(db, pid)
+        if project.state not in ("ready", "failed", "cancelled"):
+            raise HTTPException(409, "Espera a que termine el procesamiento")
+        if project.filename != "source.json":
+            raise HTTPException(400, "Este proyecto no conserva una referencia al archivo original")
+        info = reference(pid)
+        if not info.get("path"):
+            raise HTTPException(400, "No se encontró la referencia al archivo original")
+        # Copy only source discovery and audio settings, not the previous workflow,
+        # translation language, model, checkpoints or edits.
+        new_info = {key: info[key] for key in ("version", "path", "subtitles", "audio_tracks", "audio_index", "warnings") if key in info}
+        new_info["alternate_source"] = True
+        new_id = str(uuid.uuid4())
+        folder = pathlib.Path(DATA) / new_id
+        folder.mkdir(parents=True)
+        (folder / "source.json").write_text(json.dumps(new_info, ensure_ascii=False))
+        db.add(Project(id=new_id, name=f"{pathlib.Path(info['path']).name} · otra pista", filename="source.json", state="draft", created=time.time()))
         db.commit()
     return {"id": new_id}
 

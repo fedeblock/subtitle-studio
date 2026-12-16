@@ -404,6 +404,42 @@ def test_retranscribe_creates_new_draft_without_touching_original(client):
     )
 
 
+def test_another_subtitle_source_preserves_edits_and_reuses_tracks(client):
+    from app.core import Cue
+
+    pid = local_project()
+    path = Path(main.DATA) / pid / "source.json"
+    info = json.loads(path.read_text())
+    info.update(selected_source="srt1", target_language="Spanish", translation_model="example", timing_warnings=[10])
+    info["subtitles"].append({"id": "embedded2", "kind": "embedded", "label": "Pista 2", "stream_index": 2, "supported": True})
+    path.write_text(json.dumps(info))
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "ready"
+        db.add(Cue(id=str(uuid.uuid4()), project_id=pid, position=0, start=0, end=1, original="Revisado", translated="Editado"))
+        db.commit()
+    before = client.get(f"/api/projects/{pid}").json()
+    assert client.post(f"/api/projects/{pid}/another-subtitle-source").status_code == 403
+    result = client.post(f"/api/projects/{pid}/another-subtitle-source", headers={"X-Studio-Local": "1"})
+    assert result.status_code == 200
+    new_id = result.json()["id"]
+    new = client.get(f"/api/projects/{new_id}").json()
+    assert new["project"]["state"] == "draft" and new["project"]["alternate_source"]
+    assert [item["id"] for item in new["project"]["subtitle_options"]] == ["srt1", "embedded2"]
+    assert new["cues"] == [] and new["project"]["translation_language_known"] is False
+    copied = json.loads((Path(main.DATA) / new_id / "source.json").read_text())
+    assert copied["path"] == info["path"] and copied["subtitles"] == info["subtitles"]
+    assert "selected_source" not in copied and "translation_model" not in copied
+    assert client.get(f"/api/projects/{pid}").json() == before
+
+
+def test_another_subtitle_source_rejects_active_project(client):
+    pid = local_project()
+    with SessionLocal() as db:
+        db.get(Project, pid).state = "transcribing"
+        db.commit()
+    assert client.post(f"/api/projects/{pid}/another-subtitle-source", headers={"X-Studio-Local": "1"}).status_code == 409
+
+
 def test_retranscribe_rejects_active_and_hidden_projects(client):
     pid = local_project()
     with SessionLocal() as db:
