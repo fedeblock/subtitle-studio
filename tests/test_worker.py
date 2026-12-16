@@ -765,6 +765,52 @@ def test_transcription_recovers_from_three_network_failures_without_duplicate_cu
     assert calls == [0, 30, 30, 30, 30]
 
 
+def test_invalid_end_marker_is_logged_with_context_without_subtitle_text(client, monkeypatch, caplog):
+    import json
+    from pathlib import Path
+    from app.core import DATA
+
+    pid = "bad-end-marker"
+    folder = Path(DATA) / pid
+    folder.mkdir(parents=True)
+    (folder / "source.json").write_text(json.dumps({"selected_source":"asr", "action":"edit", "asr_model":"ollama:test:latest"}))
+    with SessionLocal() as db:
+        db.add(Project(id=pid, name="clip", filename="source.json", state="queued", created=0))
+        db.commit()
+    monkeypatch.setattr(worker, "mac_post", lambda *a, **k: {"srt":"1\n00:00:00,000 --> 00:00:01,000\ntexto privado\n", "end_of_audio":30})
+    with pytest.raises(ValueError, match="final del audio"):
+        worker.process_project(pid)
+    assert "proyecto=bad-end-marker" in caplog.text
+    assert "modelo=ollama:test:latest" in caplog.text and "inicio=0s" in caplog.text
+    assert "campo=end_of_audio tipo=int" in caplog.text
+    assert "texto privado" not in caplog.text
+    with SessionLocal() as db:
+        assert db.get(Project, pid).state == "failed"
+
+
+def test_diagnostic_log_survives_reconfiguration_without_duplicate_handlers(tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "DATA", str(tmp_path))
+    worker.configure_diagnostic_logging()
+    worker.configure_diagnostic_logging()
+    handlers = [handler for handler in worker.log.handlers if getattr(handler, "studio_diagnostics", False)]
+    try:
+        assert len(handlers) == 1
+        worker.log.error("diagnóstico de prueba")
+        try:
+            raise ValueError("contenido privado")
+        except ValueError:
+            worker.log.exception("fallo controlado")
+        handlers[0].flush()
+        path = tmp_path / "logs" / "worker.log"
+        assert path.read_text().count("diagnóstico de prueba") == 1
+        assert "contenido privado" not in path.read_text()
+        assert path.stat().st_mode & 0o077 == 0
+    finally:
+        worker.log.removeHandler(handlers[0])
+        handlers[0].stream.close()
+        handlers[0].close()
+
+
 def test_pause_transcription_saves_current_chunk_and_can_resume(client, monkeypatch):
     import json
     from pathlib import Path

@@ -5,6 +5,7 @@ import socket
 import json
 import time
 import logging
+import copy
 import re
 from pathlib import Path
 from sqlalchemy import select, update
@@ -31,6 +32,34 @@ TOKEN = os.environ.get("MAC_TOKEN", "")
 log = logging.getLogger(__name__)
 RETRY_DELAYS = (2, 4, 8)
 RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504}
+
+
+class DiagnosticFormatter(logging.Formatter):
+    def format(self, record):
+        safe = copy.copy(record)
+        safe.exc_info = safe.exc_text = safe.stack_info = None
+        return super().format(safe)
+
+
+def configure_diagnostic_logging():
+    """Append concise diagnostics to the persistent data volume, without job text."""
+    if any(getattr(handler, "studio_diagnostics", False) for handler in log.handlers):
+        return
+    try:
+        directory = Path(DATA) / "logs"
+        if directory.is_symlink():
+            raise OSError("El directorio de registros es un enlace")
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(directory / "worker.log", flags, 0o600)
+        handler = logging.StreamHandler(os.fdopen(fd, "a", encoding="utf-8"))
+        handler.studio_diagnostics = True
+        handler.setFormatter(DiagnosticFormatter("%(asctime)s %(levelname)s %(message)s"))
+        handler.setLevel(logging.WARNING)
+        log.addHandler(handler)
+        log.setLevel(logging.WARNING)
+    except OSError as exc:
+        log.warning("No se pudo abrir el registro persistente del worker: %s", type(exc).__name__)
 
 
 def repeated_text(previous, current):
@@ -113,6 +142,7 @@ def mac_post(path, json, timeout=14400, should_stop=None):
 
 def process_project(pid):
     initialize()
+    phase = "transcripción"
     # Atomically claim queued work. Duplicate deliveries must not overwrite edits.
     with SessionLocal() as db:
         claimed = db.execute(
@@ -174,6 +204,7 @@ def process_project(pid):
             task_boundary(pid)
             return
         task_boundary(pid)
+        phase = "traducción"
         set_status(pid, "translating", 55)
         with SessionLocal() as db:
             records = db.scalars(
@@ -228,6 +259,7 @@ def process_project(pid):
             task_boundary(pid)
         except TaskStopped:
             return
+        log.error("Tarea fallida: proyecto=%s fase=%s tipo=%s", pid, phase, type(exc).__name__)
         set_status(pid, "failed", 0, str(exc))
         try:
             task_boundary(pid)
@@ -264,6 +296,7 @@ def transcribe_incrementally(pid, info):
         if srt.strip() and not new_cues:
             raise ValueError("El gateway devolvió marcas de tiempo inválidas")
         if not isinstance(result.get("end_of_audio"), bool):
+            log.error("Respuesta ASR inválida: proyecto=%s modelo=%s inicio=%ss campo=end_of_audio tipo=%s", pid, info.get("asr_model", "qwen"), start, type(result.get("end_of_audio")).__name__)
             raise ValueError("El gateway no indicó el final del audio")
         native_flags = result.get("flags", [None] * len(new_cues))
         if (
@@ -607,7 +640,7 @@ def process_batch_item(item_id):
             ):
                 project.state, project.error = ("cancelled", "") if cancelled else ("failed", str(exc)[:3000])
             db.commit()
-        log.exception("Batch item %s failed", item_id)
+        log.exception("Batch item %s failed (%s)", item_id, type(exc).__name__)
 
 
 def improve_project(pid, backup_id):
@@ -716,6 +749,7 @@ def improve_project(pid, backup_id):
             task_boundary(pid)
         except TaskStopped:
             return
+        log.error("Tarea fallida: proyecto=%s fase=mejora tipo=%s", pid, type(exc).__name__)
         set_status(pid, "failed", 0, f"Mejora incompleta: {exc}. Puedes revertirla.")
         try:
             task_boundary(pid)
@@ -733,6 +767,7 @@ class ForkSafeWorker(Worker):
 
 if __name__ == "__main__":
     initialize()
+    configure_diagnostic_logging()
     redis = Redis.from_url(os.environ["REDIS_URL"])
     ForkSafeWorker(
         [Queue("subtitles", connection=redis)],

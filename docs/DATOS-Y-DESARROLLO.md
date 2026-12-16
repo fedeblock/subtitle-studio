@@ -14,9 +14,13 @@
 
 ## Diagnóstico y pruebas
 
+Los errores de las tareas quedan en el estado del proyecto y en la salida del worker de Docker. El worker guarda además diagnósticos de aviso y error en `data/logs/worker.log` (o en `logs/worker.log` dentro de `STUDIO_DATA_DIR` si se cambió la ubicación de datos), que se conserva al recrear contenedores. El gateway nativo escribe en `~/Library/Logs/subtitle-studio-gateway.err.log` y `~/Library/Logs/subtitle-studio-gateway.out.log`. Para un fallo de transcripción, busca el identificador del proyecto en los registros; los mensajes del worker indican la fase y, si falta el indicador de fin de audio, el modelo y el inicio del tramo. El registro persistente del worker omite trazas y texto de subtítulos. La salida completa de Docker y los registros del gateway pueden contener rutas, nombres o detalles devueltos por proveedores: revísalos antes de compartirlos y no compartas `.env`, claves ni tokens. La salida de Docker pertenece al contenedor y puede perderse al recrearlo; la aplicación no configura rotación automática de los archivos de registro.
+
 ```bash
 docker compose ps
 docker compose logs -f api worker
+tail -n 100 data/logs/worker.log # Ajusta la ruta si usas STUDIO_DATA_DIR
+tail -n 100 ~/Library/Logs/subtitle-studio-gateway.err.log
 curl http://localhost:3000/api/health
 mac-worker/.venv/bin/mlx-qwen3-asr --doctor
 curl http://127.0.0.1:11434/api/tags

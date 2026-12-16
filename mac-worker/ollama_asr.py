@@ -154,13 +154,13 @@ class OllamaSession:
         from local_files import decode_audio_chunk
 
         pcm = decode_audio_chunk(path, audio_index, start)
-        end = not pcm
+        end_of_audio = not pcm
         silent = all(
             abs(int.from_bytes(pcm[i:i + 2], "little", signed=True)) <= 2
             for i in range(0, len(pcm), 2)
         )
         if not pcm or silent:
-            return {"srt": "", "end_of_audio": end, "language": language or "auto"}
+            return {"srt": "", "end_of_audio": end_of_audio, "language": language or "auto"}
         wav = io.BytesIO()
         with wave.open(wav, "wb") as audio:
             audio.setnchannels(1)
@@ -199,14 +199,14 @@ class OllamaSession:
         segments = result["segments"]
         if duration > 7 and len(segments) <= 1:
             segment = segments[0] if segments and isinstance(segments[0], dict) else {}
-            begin, end = segment.get("start", 0), segment.get("end", duration)
-            if (isinstance(begin, (int, float)) and isinstance(end, (int, float))
-                    and end - begin > 7 and end - begin >= duration * 0.9):
+            begin, segment_end = segment.get("start", 0), segment.get("end", duration)
+            if (isinstance(begin, (int, float)) and isinstance(segment_end, (int, float))
+                    and segment_end - begin > 7 and segment_end - begin >= duration * 0.9):
                 text = segment.get("text") or result["text"]
                 if text.strip():
                     result["segments"] = estimate_subtitle_segments(text, pcm, duration)
         payload = whisper_chunk_payload(result, start, len(pcm) / 32000)
         if payload["srt"]:
             payload["estimated_timing"] = True
-        payload["end_of_audio"] = end
+        payload["end_of_audio"] = end_of_audio
         return payload

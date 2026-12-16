@@ -158,6 +158,7 @@ def test_ollama_long_unaligned_text_becomes_readable_approximate_cues(monkeypatc
     assert all(len(cue["original"]) <= 84 for cue in cues)
     assert all(a["end"] <= b["start"] for a, b in zip(cues, cues[1:]))
     assert result["estimated_timing"] is True
+    assert result["end_of_audio"] is False
 
 
 def test_ollama_does_not_replace_a_real_partial_segment_with_chunk_times(monkeypatch):
@@ -169,6 +170,7 @@ def test_ollama_does_not_replace_a_real_partial_segment_with_chunk_times(monkeyp
     result = OllamaSession('audio:latest','http://localhost:11434',session).transcribe_chunk('clip',0)
     cues = parse_srt(result['srt'])
     assert cues[0]['start'] == 10 and cues[-1]['end'] == 19
+    assert result['end_of_audio'] is False
 
 
 def test_ollama_splits_long_cjk_transcript_without_losing_characters(monkeypatch):
