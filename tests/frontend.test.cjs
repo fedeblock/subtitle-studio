@@ -1567,6 +1567,82 @@ test('audio and transcription model options are grouped in preferences', () => {
   assert.ok(c.document.getElementById('open-workspace-preferences'));
 });
 
+test('model preferences choose ASR and translation defaults and synchronize the open project', async () => {
+  const c=domSetup(),doc=c.document,storage={},calls=[];
+  c.window.localStorage={getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v};
+  c.api=async (url,options)=>{
+    calls.push({url,options});
+    if(url==='/api/ollama/asr-models') return [{name:'voice-a:latest'},{name:'voice-b:latest'}];
+    if(url==='/api/external-models/asr') return [];
+    if(url==='/api/text-models') return [{name:'text-a:latest'},{name:'text-b:latest'}];
+    return {};
+  };
+  evaluate(c, "detail={project:{id:'p',name:'clip',state:'draft',source_kind:'reference',audio_tracks:[],subtitle_options:[]},cues:[]};selected='p';renderWorkspace()");
+  await evaluate(c,"loadPreferredModels('p')");
+  const asr=doc.getElementById('preferred-asr-model'),text=doc.getElementById('preferred-text-model');
+  assert.ok(asr.querySelector('option[value="ollama:voice-b:latest"]'));
+  assert.ok(text.querySelector('option[value="text-b:latest"]'));
+  asr.querySelector('option[value="ollama:voice-b:latest"]').selected=true; asr.onchange();
+  text.querySelector('option[value="text-b:latest"]').selected=true; text.onchange();
+  assert.equal(storage['ss2-asr-model'],'ollama:voice-b:latest');
+  assert.equal(storage['ss2-translation-model'],'text-b:latest');
+  assert.equal(doc.getElementById('asr-model').value,'ollama:voice-b:latest');
+  assert.ok(!calls.some(call=>call.url.endsWith('/start')));
+});
+
+test('translation model chosen in preferences is used for the next translation', async () => {
+  const c=editorSetup(),doc=c.document,storage={},calls=[];
+  c.window.localStorage={getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v};
+  c.api=async (url,options)=>{
+    calls.push({url,options});
+    if(url==='/api/ollama/asr-models'||url==='/api/external-models/asr') return [];
+    if(url==='/api/text-models') return [{name:'text-a:latest'},{name:'text-b:latest'}];
+    if(url.endsWith('/translate')) return {id:'a'};
+    return {};
+  };
+  c.select=async()=>{}; c.refresh=async()=>{};
+  evaluate(c,"currentStage='translate';renderWorkspace()");
+  await evaluate(c,"loadTranslationModels('a')");
+  await evaluate(c,"loadPreferredModels('a')");
+  const chosen=doc.getElementById('preferred-text-model');
+  chosen.querySelector('option[value="text-b:latest"]').selected=true; chosen.onchange();
+  assert.equal(doc.getElementById('translation-model').value,'text-b:latest');
+  await doc.getElementById('translate-pending').onclick();
+  assert.equal(JSON.parse(calls.find(call=>call.url.endsWith('/translate')).options.body).model,'text-b:latest');
+});
+
+test('a saved ASR preference applies to new projects without modifying existing tasks', () => {
+  const c=domSetup(),storage={'ss2-asr-model':'ollama:voice-b:latest'};
+  c.window.localStorage={getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v};
+  const html=evaluate(c,"asrModelPicker({state:'draft',asr_model:'ollama:frozenlab/qwen3-asr:1.7b'})");
+  assert.match(html,/value="ollama:voice-b:latest" selected/);
+});
+
+test('model preferences retain missing models instead of silently replacing them', async () => {
+  const c=editorSetup(), storage={'ss2-asr-model':'ollama:missing:latest','ss2-translation-model':'missing-text:latest'};
+  c.window.localStorage={getItem:k=>storage[k]||null,setItem:(k,v)=>storage[k]=v};
+  c.api=async url=>url==='/api/text-models' ? [{name:'other:latest'}] : [];
+  await evaluate(c,"loadPreferredModels('a')");
+  for (const id of ['preferred-asr-model','preferred-text-model']) {
+    const select=c.document.getElementById(id);
+    assert.equal(select.querySelector(`option[value="${select.value}"]`).dataset.unavailable,'true');
+    select.onchange();
+    assert.match(c.document.getElementById('preferred-models-status').textContent,/no está disponible/);
+  }
+  assert.equal(storage['ss2-translation-model'],'missing-text:latest');
+});
+
+test('single-cue translation uses the preferred model and asks about that same provider', async () => {
+  const c=editorSetup(), calls=[], confirmations=[];
+  c.window.localStorage={getItem:k=>k==='ss2-translation-model'?'openrouter:model':null,setItem:()=>{}};
+  c.confirm=message=>{confirmations.push(message);return true;};
+  c.api=async (url,options)=>{calls.push({url,options});return url.endsWith('/translate')?{text:'Hola'}:{};};
+  evaluate(c,"translationDraft=null;detail.project.translation_model='old:local'");
+  await evaluate(c,"translateCue('a','c1','forward','Spanish')");
+  assert.equal(JSON.parse(calls.find(call=>call.url.endsWith('/translate')).options.body).model,'openrouter:model');
+  assert.ok(confirmations.some(message=>/OpenRouter/i.test(message)));
+});
+
 test('comparing translations shows an indeterminate loading indicator', async () => {
   const c=editorSetup(), wait=deferred();
   c.api=async (url)=>url==='/api/text-models' ? [{name:'a'},{name:'b'}] : wait.promise;

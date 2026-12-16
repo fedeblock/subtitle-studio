@@ -348,6 +348,13 @@
       .preferences-dialog::backdrop { background:#000a; }
       .preferences-heading { display:flex; align-items:center; justify-content:space-between; margin-bottom:12px; }
       .preferences-dialog .audio-details { margin:8px 0; }
+      .preferred-models { padding:12px; margin:8px 0; border:1px solid #344158; border-radius:8px; background:#101a2b; }
+      .preferred-models p { margin:7px 0; color:#aebdd4; }
+      .preferred-model-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+      .preferred-model-fields label { display:flex; flex-direction:column; gap:5px; font-size:12px; color:#c4d2e7; }
+      .preferred-model-fields select { width:100%; min-width:0; padding:7px; color:#e8edf7; background:#0d172a; border:1px solid #405473; border-radius:6px; }
+      .preferred-model-footer { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px; }
+      @media (max-width:560px) { .preferred-model-fields { grid-template-columns:1fr; } }
       .model-location { margin-top:5px; overflow-wrap:anywhere; }
       .global-sync-dialog { font-size:12px; }
       .global-sync-dialog p { line-height:1.5; }
@@ -662,10 +669,10 @@ body:not(.home-visible) #workspace { display:flex; flex-direction:column; }
     </div></main>
     <script src="/editor-state.js?v=cue-translate" defer></script>
     <script src="/avi-preview.js?v=1" defer></script>
-    <script src="/app.js?v=export-clarity-1" defer></script>
+    <script src="/app.js?v=model-preferences-1" defer></script>
     <script src="/library.js?v=task-controls" defer></script>
-    <script src="/sources.js?v=provider-catalog-1" defer></script>
-    <script src="/model-ui.js?v=providers-1" defer></script>
+    <script src="/sources.js?v=model-preferences-1" defer></script>
+    <script src="/model-ui.js?v=model-preferences-1" defer></script>
     <script src="/focus-review.js?v=1" defer></script>
     <script src="/compare-range.js?v=providers-1" defer></script>
     <script src="/batch-ui.js?v=ollama-default" defer></script>

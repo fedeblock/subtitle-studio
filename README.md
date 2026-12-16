@@ -27,7 +27,7 @@ python3 scripts/install-mac-service.py
 docker compose up -d --build --wait
 ```
 
-Abre [localhost:3000](http://localhost:3000), selecciona un vídeo y elige una fuente de subtítulos. La [guía de uso](docs/GUIA-DE-USO.md) explica cómo transcribir, revisar, traducir, sincronizar y exportar.
+Abre [localhost:3000](http://localhost:3000), selecciona un vídeo y elige una fuente de subtítulos. En **Audio y modelos** puedes seleccionar los modelos para transcribir y traducir. La [guía de uso](docs/GUIA-DE-USO.md) explica cómo transcribir, revisar, traducir, sincronizar y exportar.
 
 ## Cómo funciona
 

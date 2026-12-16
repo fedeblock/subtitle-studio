@@ -1,6 +1,6 @@
 const DEFAULT_ASR_MODEL = 'ollama:frozenlab/qwen3-asr:1.7b';
 function asrModelPicker(project) {
-  const previous = project.asr_model || DEFAULT_ASR_MODEL;
+  const previous = asrModelPreference() || project.asr_model || DEFAULT_ASR_MODEL;
   const ollama = previous.startsWith('ollama:');
   return `<label>Modelo <select id="asr-model"><option value="qwen" ${previous === 'qwen' ? 'selected' : ''}>Qwen3-ASR 1.7B · MLX</option><option value="whisper" ${previous === 'whisper' ? 'selected' : ''}>Whisper large-v3 · MLX</option>${ollama ? `<option value="${esc(previous)}" selected data-unavailable="true">${esc(previous.slice(7))} · comprobando Ollama</option>` : previous.includes(':') ? `<option value="${esc(previous)}" selected data-unavailable="true">${esc(previous)} · comprobando proveedor</option>` : ''}</select></label> <button type="button" id="find-ollama-asr">Buscar modelos en Ollama</button><p class="source-note" id="asr-ollama-status">Qwen y Whisper se descargan al primer uso. Ollama utiliza modelos de audio locales ya instalados.</p>${externalModelMarkup('asr')}`;
 }

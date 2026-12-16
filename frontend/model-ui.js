@@ -1,5 +1,5 @@
 function modelControlsMarkup() {
-  return `<details id="models-controls" class="audio-details"><summary>Modelos de transcripción (ASR)</summary><div class="models-panel"><p class="tiny">Qwen y Whisper con MLX usan la caché local compartida de Hugging Face. Los modelos de Ollama se gestionan en Ollama y pueden elegirse al transcribir.</p><div id="models-list" class="tiny">Abre este panel para consultar la caché.</div><div id="models-status" class="tiny" role="status"></div><div class="compare-controls"><label>Idioma del fragmento <select id="compare-language"><option value="">Detección automática</option><option value="Romanian">Rumano</option><option value="Spanish">Español</option><option value="English">Inglés</option><option value="Portuguese">Portugués</option><option value="French">Francés</option><option value="Italian">Italiano</option><option value="German">Alemán</option><option value="Dutch">Neerlandés</option><option value="Japanese">Japonés</option><option value="Chinese">Chino</option></select></label> <label>Modelo A <select id="asr-compare-a"><option value="ollama:frozenlab/qwen3-asr:1.7b" selected data-unavailable="true">Qwen3-ASR 1.7B · comprobando Ollama</option><option value="qwen">Qwen · MLX</option><option value="whisper">Whisper · MLX</option></select></label> <label>Modelo B <select id="asr-compare-b"><option value="ollama:frozenlab/qwen3-asr:0.6b" selected data-unavailable="true">Qwen3-ASR 0.6B · comprobando Ollama</option><option value="qwen">Qwen · MLX</option><option value="whisper">Whisper · MLX</option></select></label> <button id="compare-models" type="button">Comparar 30 s desde el vídeo</button></div><label><input id="asr-reference" type="checkbox"> Usar los subtítulos originales actuales como referencia</label><p class="tiny">Elige una referencia revisada y sincronizada, en el idioma del audio. Comparamos diferencias de palabras y coincidencia de intervalos de subtítulos; los segmentos que cruzan el límite pueden alterar el resultado. Ollama puede dar tiempos aproximados. No se modifica el proyecto.</p><div id="compare-result"></div></div></details>`;
+  return `<section class="preferred-models" aria-labelledby="preferred-models-title"><strong id="preferred-models-title">Modelos para tareas individuales</strong><p class="tiny">Elige qué modelos usarás al transcribir y traducir. Puedes cambiarlos antes de iniciar cada operación.</p><div class="preferred-model-fields"><label>Transcripción <select id="preferred-asr-model"><option value="">Consultando modelos…</option></select></label><label>Traducción <select id="preferred-text-model"><option value="">Consultando modelos…</option></select></label></div><div class="preferred-model-footer"><button id="refresh-preferred-models" type="button">Actualizar modelos</button><span id="preferred-models-status" class="tiny" role="status"></span></div><p class="tiny">La elección se recuerda en este navegador; los lotes usan sus propias recetas y las tareas en curso no cambian.</p></section><details id="models-controls" class="audio-details"><summary>Comparar transcripción y gestionar archivos MLX</summary><div class="models-panel"><p class="tiny">Qwen y Whisper con MLX usan la caché local compartida de Hugging Face. Los modelos de Ollama se gestionan en Ollama y pueden elegirse al transcribir.</p><div id="models-list" class="tiny">Abre este panel para consultar la caché.</div><div id="models-status" class="tiny" role="status"></div><div class="compare-controls"><label>Idioma del fragmento <select id="compare-language"><option value="">Detección automática</option><option value="Romanian">Rumano</option><option value="Spanish">Español</option><option value="English">Inglés</option><option value="Portuguese">Portugués</option><option value="French">Francés</option><option value="Italian">Italiano</option><option value="German">Alemán</option><option value="Dutch">Neerlandés</option><option value="Japanese">Japonés</option><option value="Chinese">Chino</option></select></label> <label>Modelo A <select id="asr-compare-a"><option value="ollama:frozenlab/qwen3-asr:1.7b" selected data-unavailable="true">Qwen3-ASR 1.7B · comprobando Ollama</option><option value="qwen">Qwen · MLX</option><option value="whisper">Whisper · MLX</option></select></label> <label>Modelo B <select id="asr-compare-b"><option value="ollama:frozenlab/qwen3-asr:0.6b" selected data-unavailable="true">Qwen3-ASR 0.6B · comprobando Ollama</option><option value="qwen">Qwen · MLX</option><option value="whisper">Whisper · MLX</option></select></label> <button id="compare-models" type="button">Comparar 30 s desde el vídeo</button></div><label><input id="asr-reference" type="checkbox"> Usar los subtítulos originales actuales como referencia</label><p class="tiny">Elige una referencia revisada y sincronizada, en el idioma del audio. Comparamos diferencias de palabras y coincidencia de intervalos de subtítulos; los segmentos que cruzan el límite pueden alterar el resultado. Ollama puede dar tiempos aproximados. No se modifica el proyecto.</p><div id="compare-result"></div></div></details>`;
 }
 function formatModelSize(bytes) {
   return bytes ? `${(bytes / (1024 ** 3)).toFixed(2)} GiB` : "Sin archivos en caché";
@@ -98,9 +98,74 @@ async function compareModels(pid) {
   } catch (error) { if ($("compare-result") === result) result.textContent = error.message; }
   finally { busy = false; if ($("compare-models") === button) button.disabled = false; }
 }
+function syncPreferredModel(kind, value, source) {
+  const target = $(kind === 'asr' ? 'preferred-asr-model' : 'preferred-text-model');
+  if (!target || !value || target === source) return;
+  let option = [...target.querySelectorAll('option')].find(item => item.value === value);
+  const from = source && [...source.querySelectorAll('option')].find(item => item.value === value);
+  if (!option && from) { option = from.cloneNode(true); target.appendChild(option); }
+  if (option) {
+    if (from && from.dataset.unavailable !== 'true') { delete option.dataset.unavailable; option.textContent = from.textContent; }
+    setSelectValue(target, value);
+  }
+}
+function choosePreferredModel(kind, source) {
+  const value = source?.value;
+  const selected = source && [...source.querySelectorAll('option')].find(item => item.value === value);
+  if (!value || selected?.dataset.unavailable === 'true') {
+    const status = $('preferred-models-status');
+    if (status) status.textContent = 'El modelo no está disponible. Actualiza la lista o elige otro.';
+    return;
+  }
+  if (kind === 'asr') saveAsrModelPreference(value);
+  else {
+    saveTranslationPreference('model', value);
+    if (translationDraft?.pid === detail?.project.id) translationDraft.model = value;
+  }
+  const operation = $(kind === 'asr' ? 'asr-model' : 'translation-model');
+  if (source !== operation && operation) {
+    let option = [...operation.querySelectorAll('option')].find(item => item.value === value);
+    if (!option && selected) { option = selected.cloneNode(true); operation.appendChild(option); }
+    if (option) { delete option.dataset.unavailable; setSelectValue(operation, value); }
+    const status = $(kind === 'asr' ? 'asr-ollama-status' : 'translation-model-status');
+    if (status) status.textContent = isExternalModel(value) ? 'Servicio externo: se enviará contenido a Internet y puede generar costes.' : 'Modelo local seleccionado.';
+  }
+  syncPreferredModel(kind, value, source);
+  const status = $('preferred-models-status');
+  if (status) status.textContent = isExternalModel(value) ? 'Servicio externo: se pedirá confirmación antes de enviar contenido.' : 'Preferencia guardada para nuevas tareas.';
+}
+let preferredModelsRequest = 0;
+async function loadPreferredModels(pid) {
+  const asr = $('preferred-asr-model'), text = $('preferred-text-model'), status = $('preferred-models-status');
+  if (!asr || !text || !status) return;
+  const request = ++preferredModelsRequest;
+  status.textContent = 'Consultando modelos…';
+  const [local, external, translations] = await Promise.allSettled([
+    api('/api/ollama/asr-models'), api('/api/external-models/asr'), api('/api/text-models'),
+  ]);
+  if (request !== preferredModelsRequest || $('preferred-asr-model') !== asr || detail?.project.id !== pid) return;
+  const audioModels = [{name:'qwen', label:'Qwen3-ASR 1.7B · MLX'}, {name:'whisper', label:'Whisper large-v3 · MLX'}];
+  if (local.status === 'fulfilled' && Array.isArray(local.value)) audioModels.push(...local.value.map(item=>({name:`ollama:${item.name}`,label:`${item.name} · Ollama`})));
+  if (external.status === 'fulfilled' && Array.isArray(external.value)) audioModels.push(...external.value.map(item=>({name:item.name,label:`${item.name} · externo (de pago)`})));
+  const textModels = translations.status === 'fulfilled' && Array.isArray(translations.value) ? translations.value.map(item=>({name:item.name,label:isExternalModel(item.name) ? `${item.name} · externo (de pago)` : `${item.name} · Ollama`})) : [];
+  const preferredAsr = asrModelPreference() || (detail.project.state === 'draft' ? detail.project.asr_model : '') || DEFAULT_ASR_MODEL;
+  const preferredText = translationPreference('model') || detail.project.translation_model || '';
+  const fill = (select, models, wanted, fallback) => {
+    select.innerHTML = '<option value="">Elige un modelo</option>' + models.map(model=>`<option value="${esc(model.name)}">${esc(model.label)}</option>`).join('');
+    if (wanted && !models.some(model=>model.name === wanted)) select.insertAdjacentHTML('beforeend', `<option value="${esc(wanted)}" data-unavailable="true">${esc(wanted)} · no disponible</option>`);
+    const choice = wanted || fallback;
+    if (choice) setSelectValue(select, choice);
+  };
+  fill(asr, audioModels, preferredAsr, '');
+  fill(text, textModels, preferredText, textModels.find(item=>!isExternalModel(item.name))?.name || textModels[0]?.name || '');
+  status.textContent = [local, external, translations].some(result => result.status === 'rejected') ? 'Algunos modelos no se pudieron consultar. Actualiza la lista cuando el servicio esté disponible.' : 'Selecciona los modelos que usarás en nuevas tareas individuales.';
+}
 function bindModelControls(pid) {
   const panel = $("models-controls");
   if (!panel) return;
   panel.addEventListener('toggle', () => { if (panel.open) { refreshModels(); loadAsrComparisonModels(); } });
   $("compare-models").onclick = () => compareModels(pid);
+  $('preferred-asr-model').onchange = () => choosePreferredModel('asr', $('preferred-asr-model'));
+  $('preferred-text-model').onchange = () => choosePreferredModel('text', $('preferred-text-model'));
+  $('refresh-preferred-models').onclick = () => loadPreferredModels(pid);
 }

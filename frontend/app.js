@@ -253,6 +253,8 @@ function translationLanguage(project = {}) {
 const translationLanguages = [['Spanish','Español'],['English','Inglés'],['Romanian','Rumano'],['Portuguese','Portugués'],['French','Francés'],['Italian','Italiano'],['German','Alemán'],['Dutch','Neerlandés'],['Japanese','Japonés'],['Chinese','Chino']];
 function translationPreference(key) { try { return window.localStorage?.getItem(`ss2-translation-${key}`) || ''; } catch (_) { return ''; } }
 function saveTranslationPreference(key, value) { try { window.localStorage?.setItem(`ss2-translation-${key}`, value); } catch (_) {} }
+function asrModelPreference() { try { return window.localStorage?.getItem('ss2-asr-model') || ''; } catch (_) { return ''; } }
+function saveAsrModelPreference(value) { try { window.localStorage?.setItem('ss2-asr-model', value); } catch (_) {} }
 function initialTranslationLanguage(project, cues) {
   if (project.translation_language_known) return project.target_language;
   if (cues.some(c => (c.translated || '').trim())) return '';
@@ -427,7 +429,7 @@ function renderWorkspace() {
     }
     if (tracks.length) configurePlayerAudio(p.id);
     bindModelControls(p.id);
-    $('open-workspace-preferences').onclick = () => $('workspace-preferences').showModal();
+    $('open-workspace-preferences').onclick = () => { $('workspace-preferences').showModal(); void loadPreferredModels(p.id); };
     $('close-workspace-preferences').onclick = () => $('workspace-preferences').close();
     $("video").addEventListener("timeupdate", updateVideoSubtitles);
     $("video").addEventListener("timeupdate", updateCueTimeline);
@@ -512,7 +514,7 @@ function renderWorkspace() {
   if ($('global-sync-close')) $('global-sync-close').onclick = () => $('global-sync-dialog').close();
   if ($('global-sync-preview')) $('global-sync-preview').onclick = previewGlobalAlignment;
   if ($('translation-language')) {
-    if (translationDraft?.pid !== p.id) translationDraft = {pid:p.id, language:initialTranslationLanguage(p, cues), model:p.translation_model || translationPreference('model') || ''};
+    if (translationDraft?.pid !== p.id) translationDraft = {pid:p.id, language:initialTranslationLanguage(p, cues), model:translationPreference('model') || p.translation_model || ''};
     const changeLanguage = event => {
       translationDraft.language = event.target.value;
       translationDraft.languageExplicit = true;
@@ -522,16 +524,17 @@ function renderWorkspace() {
     };
     $('translation-language').onchange = changeLanguage;
     if ($('translation-dialog-language')) $('translation-dialog-language').onchange = changeLanguage;
-    if ($('translation-model')) { $('translation-model').onchange = () => { translationDraft.model = $('translation-model').value; saveTranslationPreference('model', translationDraft.model); }; void loadTranslationModels(p.id); }
+    if ($('translation-model')) { $('translation-model').onchange = () => choosePreferredModel('text', $('translation-model')); void loadTranslationModels(p.id); }
   }
   bindExternalModels('text', async model => {
     translationDraft.model = model;
     saveTranslationPreference('model', model);
     await loadTranslationModels(p.id);
+    syncPreferredModel('text', model, $('translation-model'));
   });
   bindExternalModels('asr', async model => {
     await loadOllamaAsrModels(p.id);
-    if ($('asr-model')) setSelectValue($('asr-model'), model);
+    if ($('asr-model')) { setSelectValue($('asr-model'), model); choosePreferredModel('asr', $('asr-model')); }
     if ($('asr-ollama-status')) $('asr-ollama-status').textContent = 'Servicio externo: se enviará audio a Internet y puede generar costes. Revisa las condiciones del proveedor.';
   });
   if ($('confirm-translation-language')) $('confirm-translation-language').onclick = async () => {
@@ -558,6 +561,7 @@ function renderWorkspace() {
   if ($("editor")) $("editor").scrollTop = oldScroll;
   if ($("start-project")) {
     $("start-project").onclick = () => startProject(p.id);
+    if ($('asr-model')) $('asr-model').onchange = () => choosePreferredModel('asr', $('asr-model'));
     if ($('find-ollama-asr')) $('find-ollama-asr').onclick = () => loadOllamaAsrModels(p.id);
     void loadOllamaAsrModels(p.id);
     $("subtitle-source").onchange = () => {
@@ -1531,13 +1535,13 @@ async function translateCue(pid, cid, direction, language) {
   const to = direction === 'forward' ? 'translated' : 'original';
   if (!current[from].trim()) { alert('El texto de origen está vacío.'); return; }
   if (current[to].trim() && !confirm('El texto de destino será reemplazado. Podrás deshacer el cambio. ¿Continuar?')) return;
-  const selectedModel = $('translation-model')?.value || (translationDraft?.pid === pid && translationDraft.model) || detail.project.translation_model;
+  const selectedModel = $('translation-model')?.value || (translationDraft?.pid === pid && translationDraft.model) || translationPreference('model') || detail.project.translation_model;
   if (!confirmExternal([selectedModel], 'el texto de este segmento')) return;
   busy = true;
   const operationStatus = document.querySelector(`.cue[data-cue="${cid}"] .cue-operation-status`);
   const stopElapsed = showElapsedStatus(operationStatus, 'Traduciendo');
   try {
-    const model = $('translation-model')?.value || (translationDraft?.pid === pid && translationDraft.model) || null;
+    const model = selectedModel || null;
     const result = await api(`/api/projects/${pid}/cues/${cid}/translate`, {method:'POST', headers:{'Content-Type':'application/json','X-Studio-Local':'1'}, body:JSON.stringify({direction, target_language:language, ...(model ? {model} : {})})});
     if (selected !== pid || cueEditor !== editor || dirty.size || editor.get(cid)?.[from] !== current[from] || editor.get(cid)?.[to] !== current[to] || (result.source !== undefined && result.source !== current[from])) {
       alert('El segmento cambió durante la traducción. Vuelve a intentarlo.'); return;
