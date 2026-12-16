@@ -80,6 +80,8 @@ class ASRRuntime:
         try:
             if model not in ("qwen", "whisper") and not model.startswith(("ollama:", "openai:", "openrouter:", "elevenlabs:")):
                 raise ValueError("Modelo no disponible")
+            if language == "Irish" and (model in ("qwen", "whisper") or re.match(r"^ollama:frozenlab/qwen3-asr(?::|$)", model, re.I)):
+                raise ValueError("Qwen3-ASR y Whisper estándar no admiten gaélico irlandés; elige un modelo compatible, como ElevenLabs Scribe")
             if self.session is not None and self.model_name != model:
                 self._unload()
             if self.session is None:

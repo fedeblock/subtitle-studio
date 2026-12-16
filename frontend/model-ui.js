@@ -129,6 +129,7 @@ function choosePreferredModel(kind, source) {
     if (option) { delete option.dataset.unavailable; setSelectValue(operation, value); }
     const status = $(kind === 'asr' ? 'asr-ollama-status' : 'translation-model-status');
     if (status) status.textContent = isExternalModel(value) ? 'Servicio externo: se enviará contenido a Internet y puede generar costes.' : 'Modelo local seleccionado.';
+    if (kind === 'asr') updateAsrLanguageNotice();
   }
   syncPreferredModel(kind, value, source);
   const status = $('preferred-models-status');

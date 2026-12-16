@@ -146,6 +146,16 @@ def test_elevenlabs_word_timestamps_use_selected_audio_and_offset(monkeypatch):
     assert result['end_of_audio'] is False
 
 
+def test_elevenlabs_receives_irish_language_code(monkeypatch):
+    import local_files
+    monkeypatch.setenv('ELEVENLABS_API_KEY', 'test-key')
+    monkeypatch.setattr(local_files, 'decode_audio_chunk', lambda *args: b'\x08\x00' * 16000)
+    calls = []
+    monkeypatch.setattr(providers, 'post', lambda url, **kwargs: calls.append(kwargs) or {'text':'Dia duit', 'words':[]})
+    providers.ExternalASRSession('elevenlabs:scribe_v3').transcribe_chunk('video', 0, language='Irish')
+    assert calls[0]['data']['language_code'] == 'ga'
+
+
 def test_external_asr_only_finishes_after_empty_audio(monkeypatch):
     import local_files
     monkeypatch.setenv('ELEVENLABS_API_KEY', 'test-key')

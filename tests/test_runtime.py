@@ -81,6 +81,20 @@ def test_failed_inference_still_expires():
         runtime.close()
 
 
+def test_irish_rejects_unsupported_models_without_loading_them():
+    from model_runtime import ASRRuntime
+
+    runtime = ASRRuntime(lambda: pytest.fail("El modelo no debe cargarse"), lambda: None,
+                         whisper_factory=lambda: pytest.fail("El modelo no debe cargarse"),
+                         ollama_factory=lambda name: pytest.fail("El modelo no debe cargarse"))
+    try:
+        for model in ("qwen", "whisper", "ollama:frozenlab/qwen3-asr:1.7b"):
+            with pytest.raises(ValueError, match="gaélico irlandés"):
+                runtime.transcribe_chunk("clip", 0, language="Irish", model=model)
+    finally:
+        runtime.close()
+
+
 def test_asr_rejects_truncated_or_missing_timestamps():
     from model_runtime import result_payload
 

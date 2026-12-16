@@ -571,7 +571,9 @@ function renderWorkspace() {
   if ($("editor")) $("editor").scrollTop = oldScroll;
   if ($("start-project")) {
     $("start-project").onclick = () => startProject(p.id);
-    if ($('asr-model')) $('asr-model').onchange = () => choosePreferredModel('asr', $('asr-model'));
+    if ($('asr-model')) $('asr-model').onchange = () => { choosePreferredModel('asr', $('asr-model')); updateAsrLanguageNotice(); };
+    if ($('asr-language')) $('asr-language').onchange = updateAsrLanguageNotice;
+    updateAsrLanguageNotice();
     if ($('find-ollama-asr')) $('find-ollama-asr').onclick = () => loadOllamaAsrModels(p.id);
     void loadOllamaAsrModels(p.id);
     $("subtitle-source").onchange = () => {
@@ -1439,6 +1441,10 @@ async function startProject(pid) {
   }
   if (source === 'asr' && $('asr-model')?.querySelector('option:checked')?.dataset.unavailable === 'true') {
     alert('El modelo de Ollama seleccionado no está disponible. Busca modelos o elige otro.');
+    return;
+  }
+  if (source === 'asr' && $('asr-language')?.value === 'Irish' && irishModelUnsupported($('asr-model')?.value)) {
+    alert('Qwen3-ASR y Whisper estándar no admiten gaélico irlandés. Elige un modelo compatible, como ElevenLabs Scribe.');
     return;
   }
   if (source === 'asr' && !confirmExternal([$('asr-model')?.value], 'el audio seleccionado')) return;

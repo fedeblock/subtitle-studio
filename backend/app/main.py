@@ -1280,6 +1280,11 @@ def start_project(pid: str, body: StartRequest):
         require_visible(db, pid)
         if p.state != "draft":
             raise HTTPException(409, "El proyecto ya se ha iniciado")
+    if body.source == "asr" and body.asr_language == "Irish" and (
+        body.asr_model in ("qwen", "whisper")
+        or re.match(r"^ollama:frozenlab/qwen3-asr(?::|$)", body.asr_model, re.I)
+    ):
+        raise HTTPException(400, "Qwen3-ASR y Whisper estándar no admiten gaélico irlandés. Elige un modelo compatible, como ElevenLabs Scribe.")
     if body.source == "asr" and body.audio_index is not None:
         if body.audio_index not in [
             item["index"] for item in reference(pid).get("audio_tracks", [])

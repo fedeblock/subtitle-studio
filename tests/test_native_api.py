@@ -65,6 +65,15 @@ def test_multiple_local_selection_creates_drafts_without_copying(client, monkeyp
         )
 
 
+def test_irish_rejects_models_known_not_to_support_it_before_start(client):
+    pid = local_project()
+    for model in ('qwen', 'whisper', 'ollama:frozenlab/qwen3-asr:1.7b'):
+        response = client.post(f'/api/projects/{pid}/start', json={'source':'asr', 'action':'edit', 'asr_model':model, 'asr_language':'Irish'})
+        assert response.status_code == 400
+        assert 'gaélico irlandés' in response.json()['detail']
+    assert client.get(f'/api/projects/{pid}').json()['project']['state'] == 'draft'
+
+
 def test_envelope_uses_selected_track_and_validates_range(client, monkeypatch):
     pid = local_project()
     path = Path(main.DATA) / pid / "source.json"

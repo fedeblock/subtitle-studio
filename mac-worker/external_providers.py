@@ -25,7 +25,7 @@ ASR_MODELS = {
     'openrouter': ('OPENROUTER_API_KEY', 'OPENROUTER_ASR_MODELS', 'openai/whisper-large-v3'),
     'elevenlabs': ('ELEVENLABS_API_KEY', 'ELEVENLABS_ASR_MODELS', 'scribe_v3'),
 }
-LANGUAGES = {'Romanian': 'ro', 'Spanish': 'es', 'English': 'en', 'Portuguese': 'pt',
+LANGUAGES = {'Romanian': 'ro', 'Spanish': 'es', 'English': 'en', 'Irish': 'ga', 'Portuguese': 'pt',
              'French': 'fr', 'Italian': 'it', 'German': 'de', 'Dutch': 'nl',
              'Japanese': 'ja', 'Chinese': 'zh'}
 MODEL_ID = re.compile(r'[A-Za-z0-9._/-]+(?::[A-Za-z0-9._-]+)?')

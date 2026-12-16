@@ -503,6 +503,19 @@ test("ASR language selection offers Romanian and sends it with the task", async 
   await evaluate(c,"startProject('a')");
   assert.equal(JSON.parse(calls[0][1].body).asr_language,'Romanian');
 });
+test('Irish is selectable and incompatible models are explained before starting', async () => {
+  const c=editorSetup(); evaluate(c,"detail={project:{id:'a',name:'test',state:'draft',audio_tracks:[],subtitle_options:[]},cues:[]};renderWorkspace()");
+  const language=c.document.getElementById('asr-language'), model=c.document.getElementById('asr-model');
+  assert.ok(language.querySelector('option[value="Irish"]'));
+  language.querySelector('option[value="Irish"]').selected=true;
+  model.querySelector('option[value="whisper"]').selected=true;
+  language.onchange();
+  assert.match(c.document.getElementById('asr-language-status').textContent,/no admiten gaélico irlandés/);
+  let message=''; c.alert=text=>message=text; let started=false; c.api=async()=>{started=true;return {}};
+  await evaluate(c,"startProject('a')");
+  assert.match(message,/no admiten gaélico irlandés/);
+  assert.equal(started,false);
+});
 test("ASR model selector sends the chosen model without starting downloads", async () => {
   const c=editorSetup(); evaluate(c,"detail={project:{id:'a',name:'test',state:'draft',audio_tracks:[],subtitle_options:[]},cues:[]};renderWorkspace()");
   const selector=c.document.getElementById('asr-model');
